@@ -304,3 +304,12 @@
 .whatsapp-cta { margin: 1rem 0; font-size: 1.05rem; }
 .whatsapp-cta a { color: #128c7e; font-weight: 600; }
 
+
+@media(max-width:540px) {
+  .visit { padding-bottom:calc(32px + env(safe-area-inset-bottom,0px)); }
+  .visitBrand { flex-wrap:wrap; gap:10px; }
+  .visitDemo { flex-wrap:wrap; }
+  .visitInner > *, .visitPrivacy > div, .visitReceipt > div { min-width:0; overflow-wrap:anywhere; }
+  .visit input:not([type="radio"],[type="checkbox"]), .visit select, .visit textarea { font-size:16px; min-height:44px; }
+  .visit .primary,.visit .secondary { min-height:44px; white-space:normal; }
+}

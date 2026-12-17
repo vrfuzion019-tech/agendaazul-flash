@@ -222,7 +222,7 @@ small {
 .shell {
   min-height: 100dvh;
 }
-aside {
+.dashboard-sidebar {
   position: fixed;
   inset: 0 auto 0 0;
   width: var(--side);
@@ -253,13 +253,13 @@ aside {
   justify-content: flex-start;
   padding-left: 26px;
 }
-nav {
+.dashboard-sidebar nav {
   padding: 0 16px;
   display: flex;
   flex-direction: column;
   gap: 5px;
 }
-nav small {
+.dashboard-sidebar nav small {
   font-size: 10.5px;
   letter-spacing: 1.15px;
   text-transform: uppercase;
@@ -267,7 +267,7 @@ nav small {
   margin: 25px 15px 8px;
   color: #8a98ad;
 }
-nav button {
+.dashboard-sidebar nav button {
   height: 46px;
   justify-content: flex-start;
   gap: 13px;
@@ -279,19 +279,19 @@ nav button {
   letter-spacing: -0.2px;
   white-space: nowrap;
 }
-nav button svg {
+.dashboard-sidebar nav button svg {
   color: #73819a;
 }
-nav button:hover,
+.dashboard-sidebar nav button:hover,
 .user:hover {
   background: #f6f8fc;
 }
-nav .active {
+.dashboard-sidebar nav .active {
   color: #165ced;
   background: #eaf1ff;
   font-weight: 625;
 }
-nav .active svg {
+.dashboard-sidebar nav .active svg {
   color: #2166f7;
   stroke-width: 2.1;
 }
@@ -356,7 +356,7 @@ nav .active svg {
 .main {
   margin-left: var(--side);
 }
-header {
+.main > header {
   height: 73px;
   border-bottom: 1px solid var(--line);
   background: white;
@@ -1290,7 +1290,7 @@ details[open] > summary {
     --gap: 18px;
   }
   .content,
-  header {
+  .main > header {
     padding-inline: 25px;
   }
   .stats {
@@ -1349,7 +1349,7 @@ details[open] > summary {
   .filters .search {
     min-width: 180px;
   }
-  nav {
+  .dashboard-sidebar nav {
     padding-inline: 11px;
   }
   .sidebottom {
@@ -1380,27 +1380,27 @@ details[open] > summary {
   .user > span + span,
   .user > svg,
   .demobox,
-  nav small {
+  .dashboard-sidebar nav small {
     display: none;
   }
-  nav {
+  .dashboard-sidebar nav {
     gap: 9px;
     padding: 12px;
   }
-  nav button {
+  .dashboard-sidebar nav button {
     font-size: 0;
     padding: 0;
     gap: 0;
     justify-content: center;
   }
-  nav button svg {
+  .dashboard-sidebar nav button svg {
     width: 22px;
     height: 22px;
   }
 }
 @media (max-width: 1010px) {
   .content,
-  header {
+  .main > header {
     padding-inline: 19px;
   }
   .overview {
@@ -1501,28 +1501,30 @@ details[open] > summary {
   .bell {
     margin-right: -8px;
   }
-  aside {
+  .dashboard-sidebar {
     width: 242px;
     transform: translateX(-110%);
-    transition: transform 0.2s;
+    visibility: hidden;
+    transition: transform 0.2s, visibility 0.2s;
   }
-  aside.visible {
+  .dashboard-sidebar.visible {
     transform: none;
+    visibility: visible;
   }
-  aside .brand {
+  .dashboard-sidebar .brand {
     justify-content: start;
     padding-left: 23px;
   }
-  aside .logo {
+  .dashboard-sidebar .logo {
     font-size: 22px;
   }
-  aside .logo img {
+  .dashboard-sidebar .logo img {
     margin-right: 10px;
   }
   .user > span + span,
   .user > svg,
   .demobox,
-  nav small {
+  .dashboard-sidebar nav small {
     display: flex;
   }
   .user > span + span {
@@ -1531,17 +1533,17 @@ details[open] > summary {
   .user {
     justify-content: start;
   }
-  nav {
+  .dashboard-sidebar nav {
     padding: 0 14px;
     gap: 4px;
   }
-  nav button {
+  .dashboard-sidebar nav button {
     font-size: 14px;
     padding: 0 14px;
     justify-content: start;
     gap: 13px;
   }
-  nav button svg {
+  .dashboard-sidebar nav button svg {
     width: 20px;
     height: 20px;
   }
@@ -1553,7 +1555,7 @@ details[open] > summary {
     inset: 0;
     z-index: 29;
   }
-  header {
+  .main > header {
     height: 62px;
     gap: 9px;
   }
@@ -2103,3 +2105,67 @@ details[open] > summary {
 .delivery-trace div { display:grid; gap:3px; }
 .delivery-trace span { color:#65758a; font-size:11px; }
 .delivery-trace b { font-size:12px; font-variant-numeric:tabular-nums; color:#263b58; }
+
+/* Layout mobile do painel: nenhuma ação depende de hover ou de largura fixa. */
+.mobiletab-icon { position:relative; display:flex; }
+.mobiletab-dot { position:absolute; top:-2px; right:-3px; width:8px; height:8px; border-radius:50%; background:#2164f3; border:1px solid white; }
+.dashboard-sidebar .number { margin-left:auto; }
+.main, .content, .titlebar > div, .mainbuttons, .flow > *, .delivery-health > div:last-child { min-width:0; }
+.personal-message, .personal-account, .delivery-trace > div { min-width:0; overflow-wrap:anywhere; }
+@media (max-width:850px) {
+  body.menu-open { overflow:hidden; }
+  .dashboard-sidebar { width:min(290px, 88vw); overscroll-behavior:contain; padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px); }
+  .dashboard-sidebar .brand .logo { font-size:22px; }
+  .dashboard-sidebar nav button { min-height:48px; flex-shrink:0; }
+  .main > header { height:auto; min-height:62px; padding-top:env(safe-area-inset-top,0px); padding-left:max(18px,env(safe-area-inset-left,0px)); padding-right:max(18px,env(safe-area-inset-right,0px)); }
+  .content { padding-bottom:calc(100px + env(safe-area-inset-bottom,0px)); }
+  .mobiletabs { padding:7px max(5px,env(safe-area-inset-right,0px)) calc(7px + env(safe-area-inset-bottom,0px)) max(5px,env(safe-area-inset-left,0px)); gap:2px; }
+  .mobiletabs button { min-height:47px; min-width:0; border-radius:8px; font-size:10px; line-height:1.15; padding:4px 2px; }
+  .mobiletabs button.active { background:#edf4ff; }
+  .titlebar { align-items:flex-start; flex-wrap:wrap; gap:12px; }
+  .titlebar > div:first-child { flex:1 1 100%; }
+  .mainbuttons { flex-wrap:wrap; width:100%; justify-content:flex-start; gap:8px; }
+  .mainbuttons > :is(button,a) { min-height:44px; font-size:13px; padding:10px 12px; }
+  .mainbuttons > :is(.new,.visitLaunch) { flex:1 1 auto; }
+  .primary,.secondary,.danger { min-height:44px; white-space:normal; text-align:center; }
+  .icon { min-width:44px; min-height:44px; }
+  .sectionhead > :first-child { min-width:0; overflow-wrap:anywhere; }
+  .toast { top:max(12px,env(safe-area-inset-top,0px)); width:max-content; max-width:calc(100vw - 24px); white-space:normal; overflow-wrap:anywhere; padding:13px 15px; }
+  .copy > input { min-width:0; }
+  .copy > button { flex-shrink:0; }
+  input:not([type="checkbox"],[type="radio"]),select,textarea,
+  .pair input:not([type="checkbox"],[type="radio"]), .search input:not([type="checkbox"]), .filters label input[type="date"], .filters select { font-size:16px; min-height:44px; max-width:100%; }
+  input:where([type="date"],[type="time"]) { appearance:auto; min-inline-size:0; }
+  .filters label { min-width:0; }
+  .filters .search { max-width:none; }
+  .personal-account-actions > button { min-width:0; white-space:normal; }
+  .delivery-trace { grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr)); }
+  .rules .line > span:first-child:not(.person) { flex-shrink:1; }
+}
+@media (max-width:670px) {
+  .mainbuttons:has(.visitLaunch) { display:flex; }
+  .mainbuttons .visitLaunch { order:0; flex-basis:100%; }
+  .mainbuttons .primary,.mainbuttons .secondary { min-height:44px; font-size:13px; padding:10px; }
+  .mainbuttons > .new { flex:1 1 140px; }
+  .mainbuttons > .secondary:not(.datepick) { flex:1 1 100px; }
+  .mainbuttons .datepick { display:none; }
+  .filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  dialog { max-height:calc(100dvh - max(12px,env(safe-area-inset-top,0px))); overflow-y:auto; overscroll-behavior:contain; }
+  .modalbody { padding-bottom:calc(22px + env(safe-area-inset-bottom,0px)); }
+  .modalhead { gap:10px; }
+  .actions > button { flex:1 1 120px; }
+  .rules .card { padding:16px; }
+  .login-wizard { padding:14px; }
+  .login-wizard .group-list button { min-height:44px; white-space:normal; overflow-wrap:anywhere; }
+  .personal-panel .sectionhead > .secondary { margin-left:auto; }
+  .personal-message .secondary { justify-self:stretch; }
+  .personal-account-actions button { flex:1 1 110px; }
+}
+@media (max-width:420px) {
+  .pair { flex-direction:column; align-items:stretch; }
+  .mobiletabs button { font-size:9.5px; }
+  .sectionhead { flex-wrap:wrap; }
+  .sectionhead .link { min-height:35px; }
+  .sessionchart { gap:12px; padding-inline:14px; }
+  .personal-account-name { flex-basis:105px; }
+}

@@ -50,7 +50,8 @@ export function PublicIntake(){
   const [verification,setVerification]=useState(null),[error,fail]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [dates,setDates]=useState([]),[mode,setMode]=useState(""),[hour,setHour]=useState(""),[body,setBody]=useState(""),[answer,setAnswer]=useState(""),[receipt,setReceipt]=useState(null);
   const [showHelp,setHelp]=useState(false);
-  const live=useRef(true);
+  const live=useRef(true), errorRef=useRef(null), calendarRef=useRef(null), reviewRef=useRef(null);
+  useEffect(()=>{if(error) errorRef.current?.focus();},[error]);
   const today=dateKey(verification?.now||new Date());
   async function newChallenge(){
     setLoading(true);
@@ -125,12 +126,13 @@ export function PublicIntake(){
         <section className="intake-section">
           <div className="intake-section-heading"><CalendarDays/><div><h2>Data e horário</h2><p>Selecione um ou mais dias com o mesmo horário e rascunho.</p></div></div>
           <label>Horário do disparo (Brasília)<input type="time" required value={hour} onChange={e=>setHour(e.target.value)}/></label>
-          <Calendar selected={dates} onChange={setDates} today={today} limit={verification?.max_dates||14} maxDays={verification?.max_days||90}/>
+          <div ref={calendarRef}><Calendar selected={dates} onChange={setDates} today={today} limit={verification?.max_dates||14} maxDays={verification?.max_days||90}/></div>
+          <button type="button" className="primary intake-review-link" onClick={()=>{reviewRef.current?.scrollIntoView({block:"start"});reviewRef.current?.focus({preventScroll:true});}}>Continuar para o resumo <ChevronRight size={18}/></button>
         </section>
       </div>
-      <aside className="intake-sidebar">
+      <section className="intake-sidebar" aria-labelledby="resumo-heading" ref={reviewRef} tabIndex={-1}>
         <section className="intake-review card">
-          <div className="intake-section-heading"><ClipboardList/><div><h2>Resumo</h2><p>Confira antes de solicitar.</p></div></div>
+          <div className="intake-section-heading"><ClipboardList/><div><h2 id="resumo-heading">Resumo</h2><p>Confira antes de solicitar.</p></div></div>
           <div className="intake-summary"><div><span>Modalidade</span><b>{modes[mode]||"Não selecionada"}</b></div><div><span>Horário</span><b>{hour?hour+" · Brasília":"A definir"}</b></div><div><span>Datas</span><b>{dates.length||"Nenhuma"}</b></div>{dates.length>0&&<div className="intake-estimate"><span>Valor estimado</span><strong>{money(estimate)}</strong></div>}</div>
           <div className="intake-verify">
             <label>Verificação: quanto é {verification?.question||"…"}?<input required type="number" inputMode="numeric" min="0" max="100" value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="Resposta"/></label>
@@ -138,11 +140,11 @@ export function PublicIntake(){
           </div>
           <div className="intake-honeypot" aria-hidden="true"><input name="website" tabIndex={-1} autoComplete="off"/></div>
           <label className="consent intake-consent"><input required type="checkbox" name="consent"/><span>Solicito este serviço e autorizo o uso dos dados para atendimento e organização. Autorizo o envio do rascunho no grupo e datas informados somente após confirmação do pagamento e vínculo autorizado por mim.</span></label>
-          <ErrorText msg={error}/>
+          {error&&<div tabIndex={-1} ref={errorRef} className="intake-error"><ErrorText msg={error}/>{!dates.length&&<button type="button" className="link" onClick={()=>{calendarRef.current?.scrollIntoView({block:"center"});calendarRef.current?.querySelector("button.calendar-day:not(:disabled)")?.focus({preventScroll:true});}}>Voltar ao calendário</button>}</div>}
           <button className="primary intake-submit" type="submit" disabled={busy||loading||!verification}>{busy?"Enviando…":"Enviar solicitação"}<Send size={18}/></button>
           <small className="intake-safe"><ShieldCheck size={15}/> Não informe códigos de login ou senhas neste formulário.</small>
         </section>
-      </aside>
+      </section>
     </form>
     </>}
     <footer className="intake-footer">Agenda Azul · Atendimento de agendamentos</footer>

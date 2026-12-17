@@ -201,3 +201,35 @@ no formulário público.
 Para atualizar no Render, faça commit dos arquivos e deploy de **ambos** os serviços
 `agenda-api` e `agenda-worker`. As tabelas de solicitações serão criadas pelo script
 de migração idempotente, sem remover os agendamentos ou sessões salvas.
+
+## Otimização para smartphone
+
+O formulário público usa uma coluna em telas de até 850 px; a revisão permanece
+no fluxo da página, depois do calendário, com verificação, consentimento e botão
+**Enviar solicitação**. O botão **Continuar para o resumo** apenas desloca a tela,
+sem recarregar o formulário nem apagar os campos preenchidos.
+
+No painel, os atalhos inferiores dão acesso a Início, Agenda, Solicitações,
+Sessões e Mais. O menu Mais (ou menu superior) mantém todas as oito seções,
+incluindo Programadas, Clientes, Financeiro e Regras do serviço.
+
+Esta atualização altera a interface e os testes, não o motor de disparos,
+o banco ou as variáveis de ambiente. Se a versão de formulários anterior já
+está instalada, basta publicar os arquivos no GitHub e fazer deploy do
+`agenda-api`; mantenha o `agenda-worker` em execução com a versão FLASH
+correta. Nenhuma sessão precisa ser desconectada.
+
+### Teste de regressão da interface
+
+`tests/mobile_smoke.py` é um teste opcional de navegador (Playwright) que exige
+a API local com o frontend compilado e um banco **descartável**. Ele verifica
+320, 390, 430, 768 e 1280 px nas oito seções do painel e no formulário público,
+envia uma solicitação fictícia e a aprova somente no banco de teste.
+Não abre sessão Telegram nem envia mensagens reais.
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+# Com a API de teste local em execução e a senha definida para o teste:
+MOBILE_TEST_URL=http://127.0.0.1:8700 MOBILE_TEST_PASSWORD='senha-local-de-teste' python tests/mobile_smoke.py
+```

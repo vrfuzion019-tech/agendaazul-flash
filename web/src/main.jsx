@@ -534,6 +534,16 @@ function Dashboard() {
     [q, setQ] = useState(""),
     [status, setStatus] = useState(""),
     [offset, skip] = useState(0);
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = e => { if (e.key === "Escape") showMenu(false); };
+    document.body.classList.add("menu-open");
+    window.addEventListener("keydown", dismiss);
+    return () => {
+      document.body.classList.remove("menu-open");
+      window.removeEventListener("keydown", dismiss);
+    };
+  }, [menu]);
   const today = data?.today || dateKey(),
     picker = useRef(null);
   const home = page === 0,
@@ -704,7 +714,7 @@ function Dashboard() {
           onClick={() => showMenu(false)}
         />
       )}
-      <aside className={menu ? "visible" : ""}>
+      <aside id="dashboard-navigation" className={"dashboard-sidebar" + (menu ? " visible" : "")}>
         <button
           className="brand"
           aria-label="Página inicial"
@@ -712,13 +722,15 @@ function Dashboard() {
         >
           <Logo />
         </button>
-        <nav>
+        <nav aria-label="Menu principal">
           <small>Principal</small>
           {tabs.map(([label, Icon], i) => (
             <React.Fragment key={i}>
               {i === 5 && <small>Gestão</small>}
               <button
                 className={page === i ? "active" : ""}
+                aria-label={label}
+                aria-current={page === i ? "page" : undefined}
                 onClick={() => go(i)}
               >
                 <Icon />
@@ -743,7 +755,7 @@ function Dashboard() {
               )}
             </div>
           )}
-          <button className="user" onClick={() => dialog({ type: "profile" })}>
+          <button className="user" onClick={() => {showMenu(false); dialog({ type: "profile" });}}>
             <span className="avatar blue">AD</span>
             <span>
               <strong>Administrador</strong>
@@ -758,6 +770,8 @@ function Dashboard() {
           <button
             className="menu icon"
             aria-label="Menu"
+            aria-expanded={menu}
+            aria-controls="dashboard-navigation"
             onClick={() => showMenu(true)}
           >
             <Menu />
@@ -924,18 +938,16 @@ function Dashboard() {
           )}
         </div>
       </main>
-      <div className="mobiletabs">
-        {tabs.slice(0, 5).map(([label, Icon], i) => (
-          <button
-            key={i}
-            className={page === i ? "active" : ""}
-            onClick={() => go(i)}
-          >
-            <Icon />
-            {["Início", "Agenda", "Program.", "Clientes", "Sessões"][i]}
-          </button>
-        ))}
-      </div>
+      <nav className="mobiletabs" aria-label="Atalhos do painel">
+        {[[0,"Início"],[1,"Agenda"],[7,"Solicitações"],[4,"Sessões"]].map(([i,label]) => {
+          const Icon = tabs[i][1];
+          return <button key={i} className={page === i ? "active" : ""} aria-current={page === i ? "page" : undefined} onClick={() => go(i)}>
+            <span className="mobiletab-icon"><Icon/>{i===7&&data.intake_pending>0&&<i className="mobiletab-dot"/>}</span>
+            {label}
+          </button>;
+        })}
+        <button className={[2,3,5,6].includes(page) || menu ? "active" : ""} onClick={()=>showMenu(true)} aria-expanded={menu} aria-controls="dashboard-navigation"><Menu/>Mais</button>
+      </nav>
       {modal && (
         <Modal title={modalNames[modal.type]} onClose={close}>
           {modal.type === "telegram" && <AddSession close={close} done={account=>{
