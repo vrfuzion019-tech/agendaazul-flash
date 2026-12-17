@@ -105,7 +105,7 @@ export function PublicIntake(){
     finally{refreshing.current=false;if(live.current)setLoading(false);}
   }
   useEffect(()=>{
-    live.current=true;document.title="Solicitar agendamento • Agenda Azul";
+    live.current=true;document.title="Solicitar agendamento • MsgFlow";
     newChallenge();
     const updateClock=()=>setClock(Date.now());
     const timer=setInterval(updateClock,30000);
@@ -113,7 +113,7 @@ export function PublicIntake(){
     return()=>{live.current=false;clearInterval(timer);document.removeEventListener("visibilitychange",updateClock);};
   },[]);
   useEffect(()=>{if(receipt){window.scrollTo(0,0);receiptRef.current?.focus({preventScroll:true});}},[receipt]);
-  const estimate=dates.reduce((sum,d)=>sum+(d>today?6000:time(currentTime)<="15:00"?7000:7500),0);
+  const estimate=dates.reduce((sum,d)=>sum+(d>today?6000:currentTime<=Date.parse(today+"T15:00:00-03:00")?7000:7500),0);
 
   async function send(payload){
     if(sending.current)return;
@@ -184,10 +184,10 @@ export function PublicIntake(){
       <h1 tabIndex={-1} ref={receiptRef}>Solicitação recebida!</h1>
       <p>O atendimento irá conferir as informações e confirmar a disponibilidade. Nenhum disparo foi ativado e nenhum pagamento foi registrado.</p>
       <div className="intake-receipt"><span>Protocolo</span><strong>{receipt.receipt}</strong><div><span>{receipt.count} agendamento(s) solicitado(s)</span><b>{money(receipt.total)}</b></div></div>
-      <a className="primary intake-submit" href={"https://wa.me/"+contact+"?text="+encodeURIComponent("Olá! Enviei uma solicitação ao Agenda Azul. Protocolo: "+receipt.receipt)} target="_blank" rel="noreferrer"><MessageCircle/> Falar com o atendimento</a>
+      <a className="primary intake-submit" href={"https://wa.me/"+contact+"?text="+encodeURIComponent("Olá! Enviei uma solicitação ao MsgFlow. Protocolo: "+receipt.receipt)} target="_blank" rel="noreferrer"><MessageCircle/> Falar com o atendimento</a>
       <button className="secondary" onClick={()=>location.reload()}>Fazer outra solicitação</button>
     </section>:<>
-    <section className="intake-hero"><div className="intake-hero-icon"><CalendarDays/></div><div><h1>Solicitar agendamento</h1><p>Informe os dados do seu disparo no Telegram. Envie sua solicitação para nossa equipe conferir.</p></div></section>
+    <section className="intake-hero"><div><h1>Solicitar agendamento</h1><p>Preencha os dados do envio pelo Telegram. Nossa equipe vai conferir as datas e confirmar a disponibilidade.</p></div></section>
     <form className="intake-layout" ref={formRef} noValidate onSubmit={submit}>
       <fieldset className="intake-fields card" disabled={busy||uncertain}>
         <section className="intake-section">
@@ -223,7 +223,7 @@ export function PublicIntake(){
       <section className="intake-sidebar" aria-labelledby="resumo-heading" ref={reviewRef} tabIndex={-1}>
         <section className="intake-review card">
           <div className="intake-section-heading"><ClipboardList/><div><h2 id="resumo-heading">Resumo</h2><p>Confira antes de solicitar.</p></div></div>
-          <div className="intake-summary"><div><span>Modalidade</span><b>{modes[mode]||"Não selecionada"}</b></div><div><span>Horário</span><b>{hour?hour+" · Brasília":"A definir"}</b></div><div><span>Datas</span><b>{dates.length||"Nenhuma"}</b></div>{dates.length>0&&<div className="intake-estimate"><span>Valor estimado</span><strong>{money(estimate)}</strong></div>}</div>
+          <div className="intake-summary" aria-live="polite"><div><span>Modalidade</span><b>{modes[mode]||"Não selecionada"}</b></div><div><span>Horário</span><b>{hour?hour+" · Brasília":"A definir"}</b></div><div><span>Datas</span><b>{dates.length||"Nenhuma"}</b></div>{dates.length>0&&<div className="review-dates">{dates.map(d=><span key={d}>{d.slice(8)}/{d.slice(5,7)}/{d.slice(0,4)}</span>)}</div>}{dates.length>0&&<div className="intake-estimate"><span>Valor estimado</span><strong>{money(estimate)}</strong></div>}</div>
           <div className="intake-verify">
             {verification?<label>Verificação: quanto é {verification.question}?<input name="answer" required type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} autoComplete="off" disabled={busy||uncertain||loading} value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="Resposta"/></label>:
               <p role="status">{loading?"Carregando a verificação de segurança…":"A verificação ainda não foi carregada."}</p>}
@@ -240,7 +240,7 @@ export function PublicIntake(){
       </section>
     </form>
     </>}
-    <footer className="intake-footer">Agenda Azul · Atendimento de agendamentos</footer>
+    <footer className="intake-footer">MsgFlow · Atendimento de agendamentos</footer>
   </main>;
 }
 

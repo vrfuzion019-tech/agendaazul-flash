@@ -293,6 +293,10 @@ async def expire(c):
         GRACE,
         WINDOW,
     )
+    await c.execute("""UPDATE bookings SET state='expired',session_enc=null,session_phone=null,
+      session_at=null,chat_id=null,access_hash=null,form_hash=null,pair_hash=null,reason='late'
+      WHERE delivery='managed' and state in ('unpaid','form','ready','linked')
+      and scheduled+CASE WHEN mode='clock' THEN $1::interval ELSE $2::interval END <= now()""",GRACE,WINDOW)
     await c.execute("""UPDATE bookings SET state='uncertain',agent_hash=null
       WHERE state='sending' and claimed<now()-interval '90 seconds'""")
 
@@ -324,10 +328,11 @@ async def panel(
         + JOIN
         + """where b.scheduled>=$1 and b.scheduled<$2
         and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%')
-        and (case $4::text when 'manual' then b.delivery='manual' and b.state='ready' when 'ready' then b.delivery='local' and b.state='ready' when '' then true when 'pending' then b.delivery='local' and b.state in ('ready','form')
-        when 'offline' then b.state='linked' and (b.pulse is null or b.pulse<=now()-interval '45 seconds')
-        when 'online' then b.state='linked' and b.pulse>now()-interval '45 seconds'
-        when 'sessions' then b.delivery='local' and b.state in ('form','ready','linked') when 'returned' then b.returned is not null when 'refund' then b.refund>0 and b.returned is null
+        and (case $4::text when 'manual' then b.delivery='manual' and b.state='ready' when 'ready' then b.delivery!='manual' and b.state='ready' when '' then true when 'pending' then (b.delivery!='manual' and b.state in ('ready','form')) or (b.delivery='managed' and b.state='linked' and b.chat_id is null)
+        when 'configured' then b.delivery='managed' and b.state='linked' and b.chat_id is not null
+        when 'offline' then b.delivery='local' and b.state='linked' and (b.pulse is null or b.pulse<=now()-interval '45 seconds')
+        when 'online' then b.delivery='local' and b.state='linked' and b.pulse>now()-interval '45 seconds'
+        when 'sessions' then b.delivery!='manual' and b.state in ('form','ready','linked') when 'returned' then b.returned is not null when 'refund' then b.refund>0 and b.returned is null
         when 'paid' then b.paid is not null
         when 'programadas' then b.state in ('ready','linked','sending') and b.scheduled>=now()
         else b.state=$4 end)
@@ -344,12 +349,16 @@ async def panel(
         + FIELDS
         + JOIN
         + """
-        WHERE b.state='linked' and b.scheduled>=now() AND b.pulse>now()-interval '45 seconds'
+        WHERE b.state='linked' and b.scheduled>=now() AND
+        ((b.delivery='local' and b.pulse>now()-interval '45 seconds') or
+        (b.delivery='managed' and b.chat_id is not null and b.session_enc is not null))
         ORDER BY b.scheduled,b.id limit 1"""
     )
-    counts = await c.fetchrow("""select count(*) filter(where state='linked' and pulse>now()-interval '45 seconds') as online,
-        count(*) filter(where state='linked' and (pulse is null or pulse<=now()-interval '45 seconds')) as offline,
-        count(*) filter(where state in ('form','ready') and delivery='local') as pending from bookings""")
+    counts = await c.fetchrow("""select count(*) filter(where delivery='local' and state='linked' and pulse>now()-interval '45 seconds') as online,
+        count(*) filter(where delivery='local' and state='linked' and (pulse is null or pulse<=now()-interval '45 seconds')) as offline,
+        count(*) filter(where delivery='managed' and state='linked' and chat_id is not null) as configured,
+        count(*) filter(where (state in ('form','ready') and delivery!='manual') or
+        (delivery='managed' and state='linked' and chat_id is null)) as pending from bookings""")
     stats = """count(*) filter(where state!='cancelled') as total,count(*) filter(where state='sent') as sent,
         count(*) filter(where state='unpaid') as waiting,coalesce(sum(price) filter(where paid is not null),0) as revenue,
         coalesce(sum(price) filter(where state='unpaid'),0) as unpaid,
@@ -434,7 +443,7 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
         elif op == "cancel":
             ensure(state in ("unpaid", "form", "ready", "linked"))
             await c.execute(
-                """update bookings set state='cancelled',agent_hash=null,form_hash=null,pair_hash=null
+                """update bookings set state='cancelled',agent_hash=null,form_hash=null,pair_hash=null,session_enc=null,session_phone=null,session_at=null,chat_id=null,access_hash=null
                 where id=$1""",
                 bid,
             )
@@ -518,9 +527,14 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
                 sets.append(f"mode=${idx}")
                 args.append(data.mode)
                 idx += 1
-                if data.mode == "clock":
+                if data.mode != "ok":
                     sets.append("guide=null")
                     sets.append("trigger_text=null")
+            effective_mode=data.mode or r["mode"]
+            if effective_mode=="ok" and r["delivery"]!="manual" and r["consent"]:
+                ensure(data.guide or r["guide"],"Informe o ID da guia.",422)
+            if data.guide is not None or data.trigger_text is not None:
+                ensure(effective_mode=="ok","Escolha a modalidade Aberto com OK.",422)
             if data.guide is not None:
                 sets.append(f"guide=${idx}")
                 args.append(data.guide)
@@ -530,9 +544,10 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
                 args.append(data.trigger_text)
                 idx += 1
             ensure(sets, "Nenhum campo para atualizar.", 422)
-            await c.execute(
-                f"UPDATE bookings SET {', '.join(sets)} WHERE id=$1", *args
-            )
+            try:
+                await c.execute(f"UPDATE bookings SET {', '.join(sets)} WHERE id=$1", *args)
+            except asyncpg.UniqueViolationError:
+                raise HTTPException(409,"Este cliente já tem agendamento nesse horário.")
         if op in ("cancel", "pay", "link"):
             await c.execute("delete from visit_login where booking=$1", bid)
         await record(c, bid, op if op != "edit" else "edit")
@@ -759,7 +774,7 @@ if DEMO and os.getenv("DEMO_PACKAGE"):
     async def package():
         return FileResponse(
             os.environ["DEMO_PACKAGE"],
-            filename="AgendaAzul.zip",
+            filename="MsgFlow.zip",
             media_type="application/zip",
         )
 

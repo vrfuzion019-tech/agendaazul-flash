@@ -62,6 +62,7 @@ export const states = {
   cancelled: ["Cancelado", "gray"],
   uncertain: ["Conferir", "orange"],
   failed: ["Falha", "red"],
+  configured:["Configurada","blue"],
   online: ["Online", "green"],
   offline: ["Offline", "gray"],
   pending: ["Pendente", "orange"],
@@ -88,8 +89,9 @@ export async function api(route, payload) {
 export function Logo() {
   return (
     <div className="logo">
-      <img src="/marca.svg" alt="" />
-      Agenda<span>Azul</span>
+      <img className="wordmark" src="/msgflow/MsgFlow-logo-preto.webp" alt="MsgFlow" />
+      <img className="inverse" src="/msgflow/logo.svg" alt="MsgFlow" />
+      <img className="symbol" src="/msgflow/MsgFlow-simbolo-branco.webp" alt="MsgFlow" />
     </div>
   );
 }

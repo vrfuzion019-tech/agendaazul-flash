@@ -159,8 +159,8 @@ def run():
                 if tab=="Solicitações":
                     expect(page.get_by_text("Cliente Mobile Teste")).to_be_visible()
                 no_overflow(page, f"admin {width} {tab}")
-                if width==390 and tab in {"Visão geral","Solicitações"} and os.getenv("MOBILE_SNAPSHOT_DIR"):
-                    page.screenshot(path=os.path.join(os.environ["MOBILE_SNAPSHOT_DIR"],f"admin-{tabs.index(tab)}.png"))
+                if width in (390,1280) and tab in {"Visão geral","Solicitações"} and os.getenv("MOBILE_SNAPSHOT_DIR"):
+                    page.screenshot(path=os.path.join(os.environ["MOBILE_SNAPSHOT_DIR"],f"admin-{width}-{tabs.index(tab)}.png"))
             print(f"ADMIN 8 tabs {width}px: OK", flush=True)
         page.set_viewport_size({"width":320,"height":710})
         page.locator(".mobiletabs").get_by_role("button",name="Solicitações").click()

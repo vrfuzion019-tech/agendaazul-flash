@@ -516,7 +516,7 @@ async def test_public_intake_moderation_payment_and_privacy(service):
         assert (await service.post("/api/bookings/"+bid,json={"action":"link"})).status_code==409
         if (api.ROOT.parent / "web" / "dist" / "index.html").exists():
             page=await public.get("/solicitar")
-            assert page.status_code==200 and "Agenda Azul" in page.text
+            assert page.status_code==200 and "MsgFlow" in page.text
 
         # Another request with the same client/time cannot overwrite those bookings.
         c2=(await public.get("/api/intake/challenge")).json()
@@ -594,3 +594,32 @@ async def test_intake_mobile_network_expiry_and_retries(service):
         fresh=(await second.get("/api/intake/challenge")).json()
         recovered=await second.post("/api/intake",json={**payload,"challenge":fresh["token"],"answer":sum(map(int,fresh["question"].split("+")))})
         assert recovered.status_code==200
+
+async def test_managed_edit_invalidates_prepared_request(service):
+    from server import agent
+    from uuid import uuid4
+    pool=api.app.state.db
+    customer=uuid4()
+    phone="+5511"+str(secrets.randbelow(10**9)).zfill(9)
+    await pool.execute("INSERT INTO customers(id,name,phone) VALUES($1,'Teste de edição',$2)",customer,phone)
+    bid=await pool.fetchval("""INSERT INTO bookings(customer,scheduled,price,state,paid,consent,
+        delivery,mode,session_enc,chat_id,body) VALUES($1,now()+interval '2 minutes',6000,
+        'linked',now(),now(),'managed','clock','synthetic',-7,'Original') RETURNING id""",customer)
+    async def prepared():
+        return next(r for r in await agent.fetch_due(pool) if r["id"]==bid)
+    before=await prepared()
+    day=before["scheduled"].date().isoformat()
+    panel=await service.get("/api/panel", params={"start":day,"end":day,"status":"configured"})
+    assert panel.status_code==200 and str(bid) in [r["id"] for r in panel.json()["rows"]]
+    assert panel.json()["counts"]["configured"]>=1
+    res=await service.post(f"/api/bookings/{bid}",json={"action":"edit","body":"Atualizada","mode":"ok","guide":234,"trigger_text":"Pode"})
+    assert res.status_code==200,res.text
+    assert not await agent.claim(pool,bid,before["revision"])
+    await agent.report(pool,bid,"failed","late",before["revision"])
+    after=await prepared()
+    assert after["body"]=="Atualizada" and after["mode"]=="ok" and after["guide"]==234
+    assert after["revision"]!=before["revision"]
+    assert await agent.claim(pool,bid,after["revision"])
+    assert not await agent.claim(pool,bid,after["revision"])
+    await agent.report(pool,bid,"sent")
+    assert await pool.fetchval("SELECT state FROM bookings WHERE id=$1",bid)=="sent"

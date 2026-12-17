@@ -60,6 +60,7 @@ async def report(
     bid: UUID,
     outcome: str,
     reason: str | None = None,
+    revision: str | None = None,
 ) -> None:
     async with pool.acquire() as c:
         async with c.transaction():
@@ -67,11 +68,11 @@ async def report(
                 """UPDATE bookings SET state=$2, reason=$3, finished=now(),
                    session_enc=null, session_phone=null, session_at=null,
                    chat_id=null, access_hash=null, agent_hash=null
-                 WHERE id=$1 AND state IN ('linked','sending')
+                 WHERE id=$1 AND (($4::text IS NULL AND state IN ('linked','sending')) OR (state='linked' AND xmin::text=$4))
                  RETURNING id""",
                 bid,
                 outcome,
-                reason,
+                reason, revision,
             )
             if row:
                 await c.execute(
@@ -81,14 +82,15 @@ async def report(
                 )
 
 
-async def claim(pool: asyncpg.Pool, bid: UUID) -> bool:
+async def claim(pool: asyncpg.Pool, bid: UUID, revision: str | None = None) -> bool:
     async with pool.acquire() as c:
         row = await c.fetchrow(
             """UPDATE bookings SET state='sending', claimed=now()
              WHERE id=$1 AND state='linked' AND session_enc IS NOT NULL
-               AND paid IS NOT NULL AND consent IS NOT NULL
+               AND paid IS NOT NULL AND consent IS NOT NULL AND chat_id IS NOT NULL
+               AND ($2::text IS NULL OR xmin::text=$2)
              RETURNING id""",
-            bid,
+            bid, revision,
         )
         return bool(row)
 
@@ -271,6 +273,13 @@ async def run_one(pool: asyncpg.Pool, rule: dict, claim_fn=claim, report_fn=repo
     deadline = rule["scheduled"] + (GRACE if rule["mode"] == "clock" else WINDOW)
     client: TelegramClient | None = None
     claimed = False
+    # Bind the prebuilt Telegram request to the exact PostgreSQL row version.
+    # An edit invalidates that version before an old task can claim or fail it.
+    if "revision" in rule and claim_fn is claim and report_fn is report:
+        async def claim_fn(pool, bid):
+            return await claim(pool,bid,rule["revision"])
+        async def report_fn(pool,bid,outcome,reason=None):
+            await report(pool,bid,outcome,reason,None if claimed else rule["revision"])
     metrics = metrics if metrics is not None else {}
     try:
         try:
@@ -368,7 +377,7 @@ async def fetch_due(pool: asyncpg.Pool) -> list[dict]:
     horizon = now() + PRECONNECT + timedelta(minutes=2)
     async with pool.acquire() as c:
         rows = await c.fetch(
-            """SELECT id, scheduled, mode, guide, trigger_text, body,
+            """SELECT id, xmin::text AS revision, scheduled, mode, guide, trigger_text, body,
                       session_enc, chat_id, access_hash, group_name
                FROM bookings
                WHERE delivery = 'managed'
@@ -496,6 +505,7 @@ async def worker() -> None:
     pool = await get_pool()
     worker_id = uuid4()
     tasks: dict[UUID, asyncio.Task] = {}
+    revisions = {}
     personal_tasks: dict[UUID, tuple[UUID, asyncio.Task]] = {}
     stop = asyncio.Event()
     wake = asyncio.Event()
@@ -532,6 +542,7 @@ async def worker() -> None:
                     if not t.cancelled() and t.exception():
                         print(f"Falha isolada {bid}: {error_code(t.exception())}", flush=True)
                     tasks.pop(bid, None)
+                    revisions.pop(bid,None)
             for mid, (aid, task) in list(personal_tasks.items()):
                 if task.done():
                     if not task.cancelled() and task.exception():
@@ -573,13 +584,25 @@ async def worker() -> None:
                     print(f"FLASH erro heartbeat: {error_code(e)}", flush=True)
             last_error = error
 
-            if len(tasks) < MAX_CONCURRENT and loop.time() - last_booking_poll >= 3:
+            if loop.time() - last_booking_poll >= 1:
                 last_booking_poll = loop.time()
                 try:
-                    due = await fetch_due(pool)
+                    if tasks:
+                        async with pool.acquire() as c:
+                            changed = await c.fetch("""SELECT id,xmin::text AS revision FROM bookings
+                                WHERE id=ANY($1::uuid[]) AND state!='sending'""", list(tasks))
+                        for row in changed:
+                            bid=row["id"]
+                            if row["revision"]!=revisions[bid]:
+                                old=tasks.pop(bid)
+                                revisions.pop(bid,None)
+                                old.cancel()
+                                await asyncio.gather(old,return_exceptions=True)
+                    due = await fetch_due(pool) if len(tasks)<MAX_CONCURRENT else []
                     for rule in due:
                         bid = rule["id"]
                         if bid not in tasks and len(tasks) < MAX_CONCURRENT:
+                            revisions[bid]=rule["revision"]
                             tasks[bid] = asyncio.create_task(run_one(pool, rule))
                 except Exception as e:
                     print(f"Erro ao buscar fila de reservas: {error_code(e)}", flush=True)

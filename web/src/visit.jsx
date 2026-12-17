@@ -253,7 +253,7 @@ export function ClientForm({ token }) {
                 <a href="https://wa.me/5511976469685" target="_blank" rel="noreferrer">
                   (11) 97646-9685
                 </a>{" "}
-                para efetuar o Pix e liberar o envio.
+                para acompanhar sua reserva.
               </p>
             )}
             <p>
@@ -272,7 +272,9 @@ export function ClientForm({ token }) {
                 <small>{sent.group} · Brasília</small>
               </div>
             </div>
-            {delivery === "managed" || delivery === "manual" ? (
+            {delivery === "managed" ? (
+              <div className="visitPrivacy"><ShieldCheck/><div><b>Próxima etapa</b><small>Combine com a equipe o vínculo autorizado da sua conta e a confirmação do grupo. O envio automático depende dessas duas etapas.</small></div></div>
+            ) : delivery === "manual" ? (
               <Draft text={sent.text} group={sent.group} mode={mode} />
             ) : (
               <>

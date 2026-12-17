@@ -61,8 +61,7 @@ export function New({ personOnly, initial, day, done, stamp }) {
   const amount =
     date > today
       ? 6000
-      : time(stamp) < "15:00" ||
-          (time(stamp) === "15:00" && new Date(stamp).getSeconds() === 0)
+      : Date.parse(stamp) <= Date.parse(today+"T15:00:00-03:00")
         ? 7000
         : 7500;
   useEffect(() => {
@@ -233,6 +232,7 @@ const actionNames = {
   resolve_sent: "Entrega confirmada",
   resolve_failed: "Falha confirmada",
   edit: "Agendamento editado",
+  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",
 };
 const reasons = {
   telegram_denied: "O Telegram recusou a operação.",
@@ -255,7 +255,9 @@ export function Details({ id, formKey, onChange, close }) {
     [editDate, setEditDate] = useState(""),
     [editTime, setEditTime] = useState(""),
     [editGroup, setEditGroup] = useState(""),
-    [editMode, setEditMode] = useState("clock");
+    [editMode, setEditMode] = useState("clock"),
+    [editGuide, setEditGuide] = useState(""),
+    [editTrigger, setEditTrigger] = useState("OK");
   function get() {
     return api("bookings/" + id)
       .then((b) => {
@@ -309,8 +311,8 @@ export function Details({ id, formKey, onChange, close }) {
     if (editBody && editBody !== (r.body || "")) payload.body = editBody;
     if (editGroup && editGroup !== (r.group_name || ""))
       payload.group_name = editGroup;
-    if (editMode && editMode !== (r.mode || "")) payload.mode = editMode;
-    if(editMode==="ok"&&r.consent){
+    if (r.consent && editMode && editMode !== (r.mode || "")) payload.mode = editMode;
+    if(editMode==="ok"&&r.consent&&r.delivery!=="manual"){
       if(!/^\d+$/.test(editGuide)||!editTrigger.trim()){fail("Informe o ID numérico e o texto da guia.");return;}
       payload.guide=Number(editGuide);payload.trigger_text=editTrigger;
     }
@@ -341,20 +343,22 @@ export function Details({ id, formKey, onChange, close }) {
         <Person row={r} />
         <Badge
           state={
-            r.delivery === "manual" && r.state === "ready" ? "manual" : r.state
+            r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending":r.delivery === "manual" && r.state === "ready" ? "manual" : r.state
           }
         />
       </div>
       
       {(r.delivery === "managed" || !r.delivery) && r.consent && r.paid && ["ready", "linked"].includes(r.state) && (
         <div className="managed-login-block">
-          {!r.session_phone ? (
+          {(!r.session_phone || !r.chat_id) && (
             <LoginWizard
               bookingId={id}
               phone={r.phone}
-              onDone={() => get()}
+              resume={!!r.session_phone}
+              onDone={() => {get();onChange("Grupo definido.");}}
             />
-          ) : (
+          )}
+          {r.session_phone && (
             <div className="line">
               <span>Sessão</span>
               <b>
@@ -369,6 +373,7 @@ export function Details({ id, formKey, onChange, close }) {
                   try {
                     await api("bookings/" + id + "/session/revoke", {});
                     await get();
+                    onChange("Sessão revogada.");
                   } catch (e) {
                     fail(e.message);
                   } finally {
@@ -451,7 +456,7 @@ export function Details({ id, formKey, onChange, close }) {
         {r.state === "linked" && (
           <div className="line">
             <span>Sessão</span>
-            <Badge state={r.online ? "online" : "offline"} />
+            <Badge state={r.delivery==="managed"?(r.chat_id?"configured":"pending"):r.online ? "online" : "offline"} />
           </div>
         )}
         {r.body && (
@@ -498,6 +503,7 @@ export function Details({ id, formKey, onChange, close }) {
                 Grupo
                 <input
                   value={editGroup}
+                  readOnly={!!r.chat_id}
                   maxLength={100}
                   onChange={(e) => setEditGroup(e.target.value)}
                   placeholder="Nome do grupo"
@@ -516,7 +522,7 @@ export function Details({ id, formKey, onChange, close }) {
                       <option value="closed">Fechado</option>
                     </select>
                   </label>
-                  {editMode==="ok"&&<div className="row2"><label>ID da guia<input required inputMode="numeric" pattern="[0-9]+" value={editGuide} onChange={e=>setEditGuide(e.target.value)}/></label><label>Gatilho<input required maxLength={96} value={editTrigger} onChange={e=>setEditTrigger(e.target.value)}/></label></div>}
+                  {editMode==="ok"&&r.delivery!=="manual"&&<div className="row2"><label>ID da guia<input required inputMode="numeric" pattern="[0-9]+" value={editGuide} onChange={e=>setEditGuide(e.target.value)}/></label><label>Gatilho<input required maxLength={96} value={editTrigger} onChange={e=>setEditTrigger(e.target.value)}/></label></div>}
                   <label>
                     Mensagem
                     <textarea
@@ -547,7 +553,7 @@ export function Details({ id, formKey, onChange, close }) {
           )}
         </div>
       )}
-      {r.reason && <p>{reasons[r.reason]}</p>}
+      {r.reason && <p>{reasons[r.reason]||"Confira o resultado do envio no grupo."}</p>}
       {confirm ? (
         <div className="flow quote">
           <p>{confirm.msg}</p>
@@ -739,10 +745,10 @@ export function Login({ onSuccess }) {
     }
   }
   return (
-    <main className="public">
+    <main className="public login-page">
       <form className="card flow" onSubmit={login}>
-        <Logo />
-        <h2>Acesso administrativo</h2>
+        <div className="login-banner"><Logo /></div>
+        <h1>Acesso administrativo</h1>
         <label>
           Senha do painel
           <input
@@ -766,8 +772,8 @@ export { ClientForm } from "./visit";
 /* ------------------------------------------------------------------ */
 /* Login gerenciado da conta Telegram (painel)                         */
 /* ------------------------------------------------------------------ */
-export function LoginWizard({ bookingId, phone, onDone }) {
-  const [stage, setStage] = useState("idle"); // idle | code | password | groups | done
+export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
+  const [stage, setStage] = useState(resume?"retry":"idle"); // idle | code | password | groups | done
   const [token, setToken] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -835,14 +841,15 @@ export function LoginWizard({ bookingId, phone, onDone }) {
   }
 
   async function loadGroups() {
+    fail("");setBusy(true);setStage("loading");
     try {
       const r = await api("bookings/" + bookingId + "/groups");
       setGroups(r.groups || []);
       setStage("groups");
     } catch (e) {
       fail(e.message);
-      setStage("done");
-    }
+      setStage("retry");
+    } finally { setBusy(false); }
   }
 
   async function chooseGroup(g) {
@@ -865,7 +872,9 @@ export function LoginWizard({ bookingId, phone, onDone }) {
 
   return (
     <div className="login-wizard card">
-      <h3>Logar conta Telegram do cliente</h3>
+      <h3>{resume?"Escolher grupo de destino":"Conectar conta Telegram da cliente"}</h3>
+      {stage==="loading"&&<p role="status">Consultando os grupos…</p>}
+      {["groups","retry"].includes(stage)&&<button className="secondary" disabled={busy} onClick={loadGroups}>{stage==="retry"?"Carregar grupos":"Atualizar grupos"}</button>}
       <p className="hint">
         A autorização do Telegram é uma etapa separada. Vincule somente uma conta com
         consentimento do titular. Não solicite códigos ou senhas pelo WhatsApp.

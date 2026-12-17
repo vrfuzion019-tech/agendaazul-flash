@@ -57,6 +57,7 @@ import { PublicIntake, IntakeRequests } from "./intake";
 import { AddSession, AccountSessions, ProgramMessage, PersonalMessages } from "./personal";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
+import "./msgflow.css";
 
 const tabs = [
   ["Visão geral", LayoutDashboard],
@@ -144,7 +145,7 @@ function Stats({ data, day, jump, finance }) {
             </div>
             <div>
               <strong>{finance || index === 3 ? money(v, true) : v}</strong>
-              {!finance && <Spark vals={series} id={"spark" + key} />}
+              {!finance && series.some(Boolean) && <Spark vals={series} id={"spark" + key} />}
             </div>
           </button>
         );
@@ -246,9 +247,10 @@ function Next({ row, open, serverNow }) {
   );
 }
 const cases = [
-  ["online", "Online", "#19bd90"],
-  ["pending", "Pendentes", "#ffae38"],
-  ["offline", "Offline", "#d8dfed"],
+  ["online", "Online", "#161616"],
+  ["configured","Configuradas","#565656"],
+  ["pending", "Pendentes", "#848484"],
+  ["offline", "Offline", "#d3d3d3"],
 ];
 function Sessions({ data, jump }) {
   const total = Object.values(data.counts).reduce((a, b) => a + b, 0);
@@ -269,7 +271,7 @@ function Sessions({ data, jump }) {
                 cx="60"
                 cy="60"
                 r="51"
-                stroke="#edf1f7"
+                stroke="#ededed"
                 strokeWidth="12"
                 fill="none"
               />
@@ -330,7 +332,7 @@ function Table({ page, rows, open, period }) {
     : [
         "Horário",
         "Cliente",
-        financial ? "Valor" : sessions ? "Último sinal" : "Grupo",
+        financial ? "Valor" : sessions ? "Origem / sinal" : "Grupo",
         financial ? "Pagamento" : sessions ? "Conexão" : "Status",
         "",
       ];
@@ -369,12 +371,12 @@ function Table({ page, rows, open, period }) {
                   ? r.state
                   : "unpaid"
           : sessions
-            ? r.state === "linked"
+            ? r.delivery==="managed" ? (r.state==="linked"&&r.chat_id?"configured":"pending") : r.state === "linked"
               ? r.online
                 ? "online"
                 : "offline"
               : "pending"
-            : r.delivery === "manual" && r.state === "ready"
+            : r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending": r.delivery === "manual" && r.state === "ready"
               ? "manual"
               : r.state;
         return (
@@ -407,7 +409,7 @@ function Table({ page, rows, open, period }) {
                     </>
                   ) : sessions ? (
                     <>
-                      <strong>{r.pulse ? time(r.pulse) : "Sem sinal"}</strong>
+                      <strong>{r.delivery==="managed"?"Servidor":r.pulse ? time(r.pulse) : "Sem sinal"}</strong>
                       <small>{r.group_name || "A definir"}</small>
                     </>
                   ) : (
@@ -442,7 +444,7 @@ function Filters({
 }) {
   const opts =
     page === 4
-      ? ["online", "pending", "offline"]
+      ? ["online", "configured", "pending", "offline"]
       : page === 5
         ? ["paid", "unpaid", "refund", "returned"]
         : page === 2
@@ -507,7 +509,7 @@ function Filters({
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
-            <option value="">Todos os status</option>
+            {page===2 ? <option value="programadas">Programadas</option> : <option value="">Todos os status</option>}
             {opts.map((s) => (
               <option key={s} value={s}>
                 {states[s][0]}
@@ -723,13 +725,13 @@ function Dashboard() {
           <Logo />
         </button>
         <nav aria-label="Menu principal">
-          <small>Principal</small>
+          <small>Operação</small>
           {tabs.map(([label, Icon], i) => (
             <React.Fragment key={i}>
               {i === 5 && <small>Gestão</small>}
               <button
                 className={page === i ? "active" : ""}
-                aria-label={label}
+                aria-label={label} title={label}
                 aria-current={page === i ? "page" : undefined}
                 onClick={() => go(i)}
               >
@@ -801,7 +803,7 @@ function Dashboard() {
             )}
             <span className={"healthy " + (error ? "bad" : "")}>
               <i />
-              {error ? "Sem conexão" : "Sistema online"}
+              {error ? "Sem conexão" : "Painel online"}
             </span>
             <span className="divider" />
             <button
@@ -845,9 +847,8 @@ function Dashboard() {
                 <button className="secondary" onClick={()=>go(7)}><ClipboardList/> Solicitações{data.intake_pending>0?" ("+data.intake_pending+")":""}</button>
               )}
               {home && (
-                <button
+                <label
                   className="secondary datepick"
-                  onClick={() => picker.current?.showPicker?.()}
                 >
                   <CalendarDays />
                   {day === today ? "Hoje" : short(noon(day))}
@@ -859,7 +860,7 @@ function Dashboard() {
                     value={day}
                     onChange={(e) => e.target.value && change(e.target.value)}
                   />
-                </button>
+                </label>
               )}
               {(page < 2 || page === 3) && (
                 <button
@@ -1057,6 +1058,7 @@ function Dashboard() {
 }
 window.addEventListener("hashchange", () => location.reload());
 const match = location.hash.match(/^#cadastro\/(.+)$/);
+if(match) document.title="Cadastro da visita • MsgFlow";
 createRoot(document.querySelector("#root")).render(
   location.pathname.replace(/\/+$/,"")==="/solicitar" || location.hash==="#solicitar"
     ? <PublicIntake /> : match ? <ClientForm token={match[1]} /> : <Dashboard />,

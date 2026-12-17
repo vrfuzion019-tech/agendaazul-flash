@@ -1,0 +1,72 @@
+"""Local desktop regression. Run on the disposable DB after mobile_smoke.py."""
+from mobile_smoke import BASE, PASSWORD, no_overflow
+import os
+from playwright.sync_api import sync_playwright,expect
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
+
+with sync_playwright() as p:
+    browser=p.chromium.launch(executable_path=os.getenv("MOBILE_CHROMIUM") or None)
+    page=browser.new_page(viewport={"width":1440,"height":960},locale="pt-BR")
+    page.set_default_timeout(5500)
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    def shot(name):
+        if os.getenv("MOBILE_SNAPSHOT_DIR"):
+            page.screenshot(path=os.path.join(os.environ["MOBILE_SNAPSHOT_DIR"],name+".png"))
+    page.goto(BASE)
+    page.locator('[name=password]').wait_for()
+    shot("login")
+    page.locator('[name=password]').fill(PASSWORD)
+    page.get_by_role("button",name="Entrar").click()
+    page.locator(".stats").wait_for()
+    shot("desktop")
+    page.locator(".mainbuttons .new").click()
+    modal=page.locator("dialog")
+    modal.locator('[name=name]').fill("Teste de edição")
+    modal.locator('[name=phone]').fill("11987651234")
+    tomorrow=(datetime.now(ZoneInfo("America/Sao_Paulo"))+timedelta(days=2)).date().isoformat()
+    modal.locator('[type=date]').fill(tomorrow)
+    modal.locator('[type=time]').fill("17:35")
+    modal.locator('[name=group]').fill("Grupo de teste")
+    modal.get_by_text("Criar agendamento").click()
+    modal.get_by_text("Editar horário / mensagem").click()
+    expect(modal.locator('[type=time]')).to_have_value("17:35")
+    modal.locator('[type=time]').fill("17:55")
+    modal.get_by_text("Salvar alterações").click()
+    expect(modal.get_by_text("Editar horário / mensagem")).to_be_visible()
+    expect(modal.locator(".error")).to_have_count(0)
+    modal.locator(".modalhead button").click()
+    expect(page.locator(".trow").filter(has_text="17:55")).to_be_visible()
+    page.locator(".dashboard-sidebar").get_by_role("button",name="Solicitações").click()
+    page.locator(".intake-admin-filter select").select_option("approved")
+    page.get_by_text("Ver detalhes").first.click()
+    page.get_by_text("Abrir agendamento 1").first.click()
+    modal.get_by_text("Editar horário / mensagem").click()
+    modal.locator("select").select_option("ok")
+    modal.get_by_label("ID da guia").fill("56789")
+    modal.get_by_label("Gatilho").fill("LIBERADO")
+    modal.locator("textarea").fill("Texto atualizado")
+    modal.get_by_text("Salvar alterações").click()
+    expect(modal.get_by_text("Editar horário / mensagem")).to_be_visible()
+    modal.get_by_text("Editar horário / mensagem").click()
+    expect(modal.get_by_label("Gatilho")).to_have_value("LIBERADO")
+    expect(modal.get_by_label("ID da guia")).to_have_value("56789")
+    expect(modal.locator("textarea")).to_have_value("Texto atualizado")
+    print("Desktop creation, rescheduling, OK mode and message editing: OK",flush=True)
+    page.goto(BASE+"/solicitar")
+    page.locator('[name=answer]').wait_for()
+    no_overflow(page,"desktop form")
+    shot("form-desktop")
+    page.goto(BASE+"/#cadastro/exemplo")
+    page.get_by_text("Simular identificação").click()
+    page.locator("[name=visitor]").wait_for()
+    for width in (320,390,768,1440):
+        page.set_viewport_size({"width":width,"height":820})
+        no_overflow(page,"individual form")
+    page.locator("[name=consent]").check()
+    page.get_by_text("Concluir simulação").click()
+    expect(page.locator(".visitInner .success")).to_be_visible()
+    assert not errors,errors
+    print("Individual visit form: OK",flush=True)
+    browser.close()

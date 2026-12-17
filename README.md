@@ -1,6 +1,10 @@
-# Agenda Azul
+# MsgFlow
 
-Painel de agendamento de senhas para visitas pelo Telegram. Cobrança por serviço. O administrador confirma o Pix, faz o login da conta do cliente (código + 2FA via atendimento no WhatsApp), programa o envio e acompanha o resultado. A sessão do cliente é **temporária** e é apagada após o envio.
+Painel de agendamento de mensagens para visitas pelo Telegram. O MsgFlow reúne a agenda, solicitações, pagamentos e sessões. A interface usa os arquivos de identidade visual em `web/public/msgflow`.
+
+## Atualização para MsgFlow
+
+A pasta MsgFlow contém os arquivos da raiz do projeto. Mantenha os nomes atuais dos serviços, as chaves, o banco e o endereço do formulário. Ao instalar esta versão, publique **agenda-api e agenda-worker** a partir da mesma revisão, de preferência fora de uma janela de envio. O worker precisa da atualização para descartar mensagens preparadas que tenham sido editadas. Não é preciso recriar o repositório ou o banco.
 
 ## Minhas contas Telegram (novo)
 
@@ -28,22 +32,15 @@ A conta pessoal não é apagada após um disparo. O sistema permite várias cont
 
 ## Fluxo operacional (produção)
 
-1. **Admin** cria o agendamento (cliente + data/hora da visita).
-2. Cliente recebe o link do formulário, preenche os dados da visita.
-3. Cliente é orientado a falar no WhatsApp **(11) 97646-9685** para efetuar o Pix com o atendimento.
-4. Atendimento confirma o pagamento no painel (`Confirmar recebimento`).
-5. No detalhe do agendamento, admin clica em **Logar conta Telegram**:
-   - Informa o telefone (ou usa o cadastrado)
-   - Código chega no dispositivo do cliente → cliente envia no WhatsApp → admin cola
-   - Se houver 2FA, o mesmo processo com a senha de verificação em duas etapas
-6. Admin seleciona o **grupo** de destino na lista da conta.
-7. O **worker** (Background Worker) pré-conecta a sessão minutos antes do horário, aguarda o gatilho (horário / OK / reabertura) e envia **uma única vez**.
-8. Após envio (ou falha definitiva) a sessão é **apagada** automaticamente.
+1. Em **Solicitações**, confira o pedido recebido em `/solicitar`. Aprove para criar as reservas com pagamento pendente. A aprovação não dispara mensagens.
+2. Após conferir o Pix, confirme o recebimento. Para uma reserva criada manualmente, o link individual fica disponível com o pagamento confirmado.
+3. No envio automático, confira a autorização da titular. A titular deve inserir suas credenciais pessoalmente em ambiente de confiança. Nunca peça o envio de códigos ou senhas pelo WhatsApp.
+4. Selecione o grupo autorizado. Se a escolha for interrompida, abra a reserva novamente e clique em **Carregar grupos**. A sessão aparece como configurada quando tem um grupo definido. Esse estado não confirma a conexão do worker com o Telegram.
+5. Confira a modalidade e o horário de Brasília. Após o resultado, confira o status. Quando houver dúvida sobre a entrega, verifique o grupo antes de reagendar.
 
-### Edição de mensagens programadas
+### Edição de reservas
 
-- Aba **Programadas**: lista os envios futuros (`ready` / `linked` / `sending`).
-- No detalhe de qualquer agendamento ainda não enviado, use **Editar horário / mensagem** para alterar data/hora, grupo, tipo de envio e texto da mensagem.
+Em **Agendamentos** ou **Programadas**, abra a reserva e use **Editar horário / mensagem**. A mensagem e a modalidade exigem cadastro autorizado. Se o grupo estiver vinculado, editar o nome não redireciona o envio. Confira o grupo no momento do vínculo. A edição anterior à autorização de disparo invalida a preparação da versão antiga. Alterações muito próximas do horário podem deixar tempo insuficiente para a nova conexão.
 
 ## Demonstração local
 
@@ -104,7 +101,7 @@ O worker fica sempre ligado no plano pago e pré-conecta a sessão antes do hor�
 ## Estrutura
 
 ```
-AgendaAzul/
+MsgFlow/
   server/
     api.py          # FastAPI – painel e endpoints de login
     agent.py        # Worker de envio (managed)
@@ -191,7 +188,7 @@ exclusivo para grupos do Telegram e não solicita códigos, senhas ou Pix.
 5. A fila pessoal e o motor FLASH permanecem separados do recebimento do formulário
    e continuam funcionando conforme a versão anterior.
 
-Os preços já definidos no Agenda Azul são usados por data. O valor exibido
+Os preços já definidos no MsgFlow são usados por data. O valor exibido
 durante o preenchimento é estimado e o servidor calcula o total ao receber o pedido.
 A verificação aritmética é simples, de uso único e tem limites de tentativas;
 não substitui um CAPTCHA robusto se o link receber tráfego elevado. A solicitação
@@ -212,12 +209,6 @@ sem recarregar o formulário nem apagar os campos preenchidos.
 No painel, os atalhos inferiores dão acesso a Início, Agenda, Solicitações,
 Sessões e Mais. O menu Mais (ou menu superior) mantém todas as oito seções,
 incluindo Programadas, Clientes, Financeiro e Regras do serviço.
-
-Esta atualização altera a interface e os testes, não o motor de disparos,
-o banco ou as variáveis de ambiente. Se a versão de formulários anterior já
-está instalada, basta publicar os arquivos no GitHub e fazer deploy do
-`agenda-api`; mantenha o `agenda-worker` em execução com a versão FLASH
-correta. Nenhuma sessão precisa ser desconectada.
 
 ### Teste de regressão da interface
 
@@ -252,12 +243,6 @@ MOBILE_TEST_URL=http://127.0.0.1:8700 MOBILE_TEST_PASSWORD='senha-local-de-teste
   ou feche a página enquanto estiver confirmando o envio.
 - O frontend informa falhas de conexão e encerra esperas de rede excessivas.
   Uma falha de resposta não é tratada como confirmação de envio.
-
-Para instalar sobre a versão Mobile, substitua os arquivos no GitHub e faça
-Manual Deploy de `agenda-api`. Não há alteração de schema, configuração,
-motor FLASH ou worker. Confirme se o deploy terminou e abra o link público
-em uma nova aba. Confira a aba Solicitações antes de pedir a clientes que
-reenviem formulários da versão antiga.
 
 Os testes de regressão incluem troca de IP, expiração, limite de respostas
 incorretas, oito reenvios concorrentes (um único pedido), recuperação de conexão

@@ -52,7 +52,7 @@ def telegram_client(session: str = "") -> TelegramClient:
         StringSession(session),
         api_id,
         api_hash,
-        device_model="Agenda Azul • Painel",
+        device_model="MsgFlow • Painel",
         system_version="1.0",
         app_version="1.0",
         lang_code="pt",

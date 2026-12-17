@@ -1,0 +1,143 @@
+/* MsgFlow — shared visual system */
+:root{--ink:#111;--action:#111;--muted:#606060;--line:#e3e3e3;--shadow:0 2px 4px #00000004;background:#f6f6f6;color:var(--ink);font-synthesis:none}
+::selection{color:white;background:#333}
+.logo img{display:none;margin:0!important}
+.logo img.wordmark,.dashboard-sidebar .logo img.inverse,.login-banner .logo img.inverse{display:block;width:144px;height:auto}
+.dashboard-sidebar .logo img.wordmark,.login-banner .logo img.wordmark{display:none}
+.dashboard-sidebar{background:#101010;color:white;border:0}
+.dashboard-sidebar .brand{min-height:88px;padding-left:24px}
+.dashboard-sidebar nav small{color:#a8a8a8;letter-spacing:1.5px;font-size:10px;margin-top:20px}
+.dashboard-sidebar nav button,.dashboard-sidebar nav button svg,.dashboard-sidebar .user small,.dashboard-sidebar .user svg{color:#c9c9c9}
+.dashboard-sidebar nav button:hover,.dashboard-sidebar .user:hover{background:#252525;color:white}
+.dashboard-sidebar nav button.active,.dashboard-sidebar nav button.active svg{background:#fafafa;color:#101010}
+.dashboard-sidebar nav button.active svg{background:none}
+.dashboard-sidebar .user{border-color:#353535}
+.dashboard-sidebar .avatar{background:#383838;color:white}
+.dashboard-sidebar .demobox{background:#202020;border-color:#393939}
+.dashboard-sidebar .demobox :is(small,a){color:#ddd}
+.dashboard-sidebar .number{background:#383838;color:#fff}
+.main>header{background:#fff}
+.healthy{color:#444}
+.healthy i,.healthy.bad i{background:#111;box-shadow:0 0 0 4px #ededed}
+.healthy.bad i{background:white;outline:2px solid black}
+h1{letter-spacing:-.045em;font-weight:720}
+h2{letter-spacing:-.03em}
+.card{border-radius:15px}
+.primary,.secondary,.danger,.mainbuttons .datepick{border-radius:10px;transition:background .16s,border-color .16s,box-shadow .16s}
+.primary{background:#111;color:white;box-shadow:0 2px 4px #0001}
+.primary:hover:not(:disabled){background:#333}
+.secondary,.mainbuttons .datepick{border:1px solid #d8d8d8;color:#181818;background:white}
+.secondary:hover,.mainbuttons .datepick:hover{background:#f4f4f4;border-color:#aaa}
+.datepick{cursor:pointer}
+.datepick input[type=date]{pointer-events:auto;cursor:pointer;height:100%;margin:0}
+.datepick input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.datepick:focus-within,:focus-visible{outline:2px solid #444;outline-offset:3px}
+input:focus,textarea:focus,select:focus{border-color:#161616;box-shadow:0 0 0 3px #0001}
+input::placeholder,textarea::placeholder{color:#737373}
+.link,.ghost{color:#252525;font-weight:600}
+.ghost{min-height:40px;text-decoration:underline;text-underline-offset:4px}
+.link:hover{color:#000;text-decoration:underline;text-underline-offset:4px}
+.error,.delivery-offline,.danger{color:#161616;border:1px dashed #767676;background:#f7f7f7}
+.error{border-left:4px solid #111}
+.delivery-online,.delivery-ready,.personal-saved,.personal-icon,.quote,.summary,.choice.selected,.visitPrivacy,.visitReceipt,.visit .visitHint{background:#f2f2f2;border-color:#ddd;color:#222}
+.metric{--accent:#202020;--soft:#f2f2f2;box-shadow:none}
+.metric div:first-child{color:#454545;font-weight:570}
+.metric strong{font-variant-numeric:tabular-nums;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.metric .tile{border-radius:50%}
+.metric:hover{border-color:#aaa}
+.next{background:linear-gradient(110deg,#0c0c0c,#2b2b2b);isolation:isolate;border-radius:15px;box-shadow:none}
+.next::before,.intake-hero::before,.login-banner::before{content:"";position:absolute;inset:0;background:url('/msgflow/MsgFlow-simbolo-branco.webp') right -42px center/67% auto no-repeat;opacity:.115;pointer-events:none;z-index:-1}
+.next .no-next{font-weight:600;letter-spacing:-.6px}
+.nexttime span,.nextgroup{color:#ddd}
+.countdown{background:#ffffff17;border:1px solid #ffffff38}
+.badge,.avatar{--accent:#292929;--soft:#eee}
+.badge:is(.blue,.green,.orange){color:#171717}
+.badge.blue,.intake-admin-status.approved,.badge.green{--accent:#fff;background:#1c1c1c;color:white}
+.badge.orange,.intake-admin-status.pending{background:#fff;border:1px solid #aaa;color:#222}
+.badge.red{border:1px dashed #222;background:#eee}
+.badge.gray{color:#555;background:#ececec}
+.badge.gray i,.badge.orange i{background:none;border:1px solid currentColor}
+.week .selected,.week .selected:hover,.tg,.success,.switch .chosen,.login-steps span.current{background:#111;color:#fff}
+.week .has:not(.selected) i{background:#333}
+.week .selected span{color:white}
+.modalhead{background:#fff}
+dialog{border-radius:16px;box-shadow:0 24px 90px #0003}
+dialog::backdrop,.scrim{background:#0006}
+.login-page{display:grid;place-items:center;min-height:100dvh;width:100%;margin:0;padding:24px;background:#f4f4f4}
+.login-page>.card{width:min(420px,100%);padding:32px;gap:20px;border-radius:20px;box-shadow:0 14px 56px #0000000a}
+.login-banner{position:relative;isolation:isolate;background:#111;display:flex;align-items:center;margin:-32px -32px 6px;padding:40px 32px;overflow:hidden}
+.login-banner .logo{margin:0}
+.login-banner .logo img.inverse{width:164px}
+.login-page h1{font-size:24px}
+.intake-page{width:min(1080px,calc(100% - 48px));margin-top:32px}
+.intake-brand{margin:0 0 25px}
+.intake-brand>span,.visitBrand>span{color:#494949;font-weight:530}
+.intake-hero{position:relative;isolation:isolate;overflow:hidden;border:0;background:#101010;border-radius:18px;padding:35px 36px;margin-bottom:24px}
+.intake-hero::before{background-size:305px;background-position:right 3% center;opacity:.16}
+.intake-hero h1{font-size:clamp(26px,3vw,36px);letter-spacing:-.045em;color:white;margin-bottom:9px}
+.intake-hero p{color:#dedede;max-width:530px;line-height:1.6}
+.intake-layout{gap:22px}
+.intake-section-heading>svg{width:37px;height:37px;padding:9px;border-radius:11px;color:#111;background:#efefef;margin:0}
+.intake-section-heading h2,.intake-admin-top strong,.intake-page label,.intake-admin label{color:#191919}
+.intake-section-heading p,.intake-page small,.intake-summary span,.intake-admin-summary{color:#606060}
+.intake-summary,.intake-help,.intake-receipt{background:#f4f4f4;color:#222}
+.intake-mode.active,.intake-mode:hover,.calendar-day:hover:not(:disabled){border-color:#111;background:#f4f4f4;color:#111}
+.intake-mode input{accent-color:#111}
+.calendar-day.selected,.calendar-day.selected:hover:not(:disabled){background:#111;color:#fff}
+.intake-dates span,.review-dates span{border:1px solid #dbdbdb;background:white;color:#222;border-radius:8px;padding:5px 8px}
+.intake-summary .review-dates{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-start;font-size:12px}
+.intake-estimate strong,.intake-receipt>strong,.intake-dates button,.intake-admin-summary b{color:#111}
+.intake-submit{font-size:15px}
+.intake-success-icon,.visitIcon,.visitSteps .on span{background:#111;color:#fff}
+.visitSteps .on,.visit h3 svg,.visitChoice svg,.visitPrivacy small,.visitReceipt small,.whatsapp-cta a{color:#222}
+.visitSteps .on span svg{color:white}
+.intake-sidebar:focus{outline:none}
+.intake-sidebar:focus-visible{outline:2px solid #555;border-radius:18px}
+@media(min-width:851px) and (max-width:1170px){
+.dashboard-sidebar .brand{padding:0}
+.dashboard-sidebar .logo img.inverse{display:none}
+.dashboard-sidebar .logo img.symbol{display:block;width:36px}
+.dashboard-sidebar nav button{position:relative}
+.dashboard-sidebar nav .number{position:absolute;right:-4px;top:-6px;font-size:10px;padding:3px}
+}
+@media(min-width:851px) and (max-width:1110px){.titlebar{flex-wrap:wrap;gap:15px}.titlebar p{display:none}.mainbuttons{flex-wrap:wrap}}
+@media(max-width:850px){
+.mobiletabs button{color:#555}
+.mobiletabs button.active{background:#111;color:white}
+.mobiletab-dot{background:black;border:1px solid white}
+.mobiletabs .active .mobiletab-dot{background:white;border-color:black}
+.mobilelogo .logo img.wordmark,.visitBrand .logo img.wordmark,.intake-brand .logo img.wordmark{width:124px}
+.intake-page{width:min(620px,calc(100% - 28px));margin-top:calc(20px + env(safe-area-inset-top))}
+.intake-brand{margin-bottom:18px}
+.intake-hero{padding:24px; margin-bottom:16px}
+.intake-hero::before{background-size:190px;background-position:right -60px center;opacity:.09}
+.intake-layout{gap:16px}
+.intake-hero p{font-size:13px}
+.mainbuttons .datepick{display:flex;min-height:44px;justify-content:center;flex:1 1 90px}
+.mainbuttons .datepick input{margin:0}
+}
+@media(max-width:670px){
+dialog{border-radius:19px 19px 0 0}
+.mainbuttons:has(.datepick){display:grid;grid-template-columns:1fr 1fr}
+.mainbuttons:has(.datepick) .new,.mainbuttons .visitLaunch{grid-column:1/-1}
+.mainbuttons .datepick{font-size:13px;padding:8px}
+.next::before{background-size:165px;background-position:right -12px center}
+.nexttime span{display:inline}
+.next .nexttime{font-size:24px}
+.next .countdown{white-space:normal}
+.intake-hero{padding:21px 19px}
+.intake-fields,.intake-review{padding:18px}
+.intake-mode input{width:18px!important;height:18px!important}
+.intake-section-heading{gap:11px}
+.intake-review-link.primary{color:#111;background:white;border:1px solid #bcbcbc;box-shadow:none}
+.intake-review-link.primary:hover{background:#eee}
+.intake-dates span{display:flex;align-items:center;padding:2px 5px 2px 10px}
+.intake-dates button{width:30px;height:32px;font-size:18px}
+.login-page{padding:15px}
+.login-page>.card{padding:23px}
+.login-banner{margin:-23px -23px 4px;padding:30px 23px}
+.login-page h1{font-size:21px}
+.managed-login-block .line{flex-wrap:wrap}
+}
+@media(max-width:370px){.intake-brand>span{font-size:10px}.intake-fields,.intake-review{padding:14px}.intake-brand .logo img.wordmark{width:108px}.metric strong{font-size:19px}.nexttime span{font-size:10px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}
