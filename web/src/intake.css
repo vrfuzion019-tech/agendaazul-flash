@@ -137,3 +137,12 @@
   .intake-mode-label { flex-wrap:wrap; }
   .intake-admin-top { flex-wrap:wrap; }
 }
+
+/* Keep the submit action visible even on a slow/unstable connection. */
+fieldset.intake-fields { margin:0; min-inline-size:0; }
+fieldset.intake-fields:disabled { opacity:.78; }
+.intake-verify .error { overflow-wrap:anywhere; }
+.intake-submit[aria-busy="true"] { cursor:wait; }
+.intake-error .error { line-height:1.55; overflow-wrap:anywhere; }
+.intake-success h1:focus { outline:none; }
+.intake-page input[type="hidden"] { display:none!important; }

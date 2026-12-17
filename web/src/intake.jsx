@@ -46,60 +46,150 @@ function Calendar({selected,onChange,today,limit=14,maxDays=90}){
   </div>;
 }
 
+// Public requests need explicit timeouts and response checks. A gateway HTML
+// page or a lost response is not proof that a submission failed or succeeded.
+async function publicIntakeApi(route, payload) {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),payload?35000:25000);
+  try {
+    const res=await fetch("/api/"+route,{
+      method:payload?"POST":"GET",headers:{"Content-Type":"application/json","X-Azul":"1"},
+      body:payload?JSON.stringify(payload):undefined,cache:"no-store",signal:controller.signal
+    });
+    let data;
+    try {data=await res.json();} catch {data=null;}
+    if(!res.ok){
+      const message=typeof data?.detail==="string"?data.detail:
+        res.status===429?"Muitas tentativas. Aguarde alguns minutos.":"Serviço temporariamente indisponível. Tente novamente.";
+      throw Object.assign(new Error(message),{code:res.headers.get("X-Intake-Error"),uncertain:res.status>=500||res.status===408});
+    }
+    const valid=payload?typeof data?.receipt==="string"&&Number.isInteger(data?.count)&&Number.isInteger(data?.total):
+      typeof data?.token==="string"&&typeof data?.question==="string"&&Number.isFinite(Date.parse(data?.now));
+    if(!valid)throw Object.assign(new Error("Não foi possível confirmar a resposta do servidor."),{uncertain:true});
+    return data;
+  }catch(e){
+    if(e.uncertain!==undefined)throw e;
+    throw Object.assign(new Error("Conexão interrompida ou servidor demorando para responder."),{uncertain:true});
+  }finally{clearTimeout(timer);}
+}
+
 export function PublicIntake(){
   const [verification,setVerification]=useState(null),[error,fail]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [dates,setDates]=useState([]),[mode,setMode]=useState(""),[hour,setHour]=useState(""),[body,setBody]=useState(""),[answer,setAnswer]=useState(""),[receipt,setReceipt]=useState(null);
-  const [showHelp,setHelp]=useState(false);
-  const live=useRef(true), errorRef=useRef(null), calendarRef=useRef(null), reviewRef=useRef(null);
-  useEffect(()=>{if(error) errorRef.current?.focus();},[error]);
-  const today=dateKey(verification?.now||new Date());
-  async function newChallenge(){
-    setLoading(true);
+  const [showHelp,setHelp]=useState(false),[challengeError,setChallengeError]=useState(""),[fieldError,setFieldError]=useState(""),[uncertain,setUncertain]=useState(false);
+  const [clock,setClock]=useState(Date.now()),[clockOffset,setClockOffset]=useState(0);
+  const live=useRef(true),errorRef=useRef(null),calendarRef=useRef(null),reviewRef=useRef(null),formRef=useRef(null),receiptRef=useRef(null);
+  const sending=useRef(false),refreshing=useRef(false),pending=useRef(null);
+  const today=dateKey(clock+clockOffset);
+  const currentTime=clock+clockOffset;
+  function showError(message,field=""){
+    fail(message);setFieldError(field);
+    requestAnimationFrame(()=>errorRef.current?.focus());
+  }
+  function correctField(){
+    const el=fieldError==="dates"?calendarRef.current?.querySelector("button.calendar-day:not(:disabled)"):
+      formRef.current?.querySelector('[name="'+fieldError+'"]');
+    if(el){el.scrollIntoView({block:"center"});el.focus({preventScroll:true});}
+  }
+  async function newChallenge({expired=false}={}){
+    if(refreshing.current||pending.current)return;
+    refreshing.current=true;setLoading(true);setChallengeError("");
+    if(expired){setVerification(null);setAnswer("");}
     try{
-      const r=await api("intake/challenge");
-      if(live.current){setVerification(r);setAnswer("");}
-    }catch(e){if(live.current)fail(e.message);}
-    finally{if(live.current)setLoading(false);}
+      const r=await publicIntakeApi("intake/challenge");
+      if(live.current){
+        setVerification(r);setAnswer("");
+        const received=Date.now();setClock(received);setClockOffset(Date.parse(r.now)-received);
+      }
+    }catch(e){if(live.current)setChallengeError("Não foi possível carregar a verificação. "+e.message+" Use o botão para tentar novamente.");}
+    finally{refreshing.current=false;if(live.current)setLoading(false);}
   }
   useEffect(()=>{
     live.current=true;document.title="Solicitar agendamento • Agenda Azul";
     newChallenge();
-    return()=>{live.current=false;};
+    const updateClock=()=>setClock(Date.now());
+    const timer=setInterval(updateClock,30000);
+    document.addEventListener("visibilitychange",updateClock);
+    return()=>{live.current=false;clearInterval(timer);document.removeEventListener("visibilitychange",updateClock);};
   },[]);
-  const estimate=dates.reduce((sum,d)=>sum+(d>today?6000:time(verification?.now||new Date())<="15:00"?7000:7500),0);
-  async function submit(e){
-    e.preventDefault();fail("");
-    if(busy||!verification)return;
-    if(!dates.length){fail("Selecione pelo menos uma data no calendário.");return;}
-    const f=new FormData(e.currentTarget);
-    const payload={
-      name:f.get("name").trim(),telegram:digits(f.get("telegram")),whatsapp:digits(f.get("whatsapp")),
-      unit:f.get("unit").trim(),group:f.get("group").trim(),mode,
-      guide_name:mode==="ok"?(f.get("guide_name")||"").trim():null,
-      trigger_text:mode==="ok"?(f.get("trigger_text")||"OK").trim():null,body:body.trim(),
-      dates,hour,consent:f.has("consent"),challenge:verification.token,answer:Number(answer),website:f.get("website")||""
-    };
-    if(!/^\+[1-9]\d{7,14}$/.test(payload.telegram)||!/^\+[1-9]\d{7,14}$/.test(payload.whatsapp)){fail("Confira os dois números de telefone, incluindo DDD.");return;}
-    setBusy(true);
+  useEffect(()=>{if(receipt){window.scrollTo(0,0);receiptRef.current?.focus({preventScroll:true});}},[receipt]);
+  const estimate=dates.reduce((sum,d)=>sum+(d>today?6000:time(currentTime)<="15:00"?7000:7500),0);
+
+  async function send(payload){
+    if(sending.current)return;
+    sending.current=true;setBusy(true);fail("");setFieldError("");
+    pending.current=payload;
     try{
-      const r=await api("intake",payload);
-      setReceipt(r);window.scrollTo({top:0,behavior:"smooth"});
-    }catch(e){fail(e.message);if(e.message.includes("Verificação")||e.message.includes("expirada"))newChallenge();}
-    finally{setBusy(false);}
+      const r=await publicIntakeApi("intake",payload);
+      pending.current=null;setUncertain(false);setReceipt(r);
+    }catch(e){
+      if(e.uncertain){
+        setUncertain(true);
+        showError("Ainda não conseguimos confirmar o envio. Seus dados estão preservados. Toque em Confirmar envio novamente para recuperar o protocolo sem duplicar o pedido.");
+      }else{
+        pending.current=null;setUncertain(false);
+        if(e.code==="challenge_wrong"||e.message.includes("soma está incorreta")){
+          showError(e.message,"answer");
+        }else if(e.code==="challenge_expired"||e.message.includes("Verificação expirada")||e.message.includes("Verificação inválida")){
+          showError("A verificação expirou. Responda à nova pergunta e envie novamente; seus dados foram mantidos.","answer");
+          newChallenge({expired:true});
+        }else if(e.code==="challenge_used"){
+          showError(e.message);
+        }else{
+          showError(e.message,e.message.includes("horários futuros")?"hour":"");
+        }
+      }
+    }finally{sending.current=false;setBusy(false);}
+  }
+  async function submit(e){
+    e.preventDefault();
+    if(sending.current)return;
+    if(pending.current){await send(pending.current);return;}
+    const f=new FormData(e.currentTarget);
+    const get=name=>String(f.get(name)||"").trim();
+    const name=get("name"),telegram=digits(get("telegram")),whatsapp=digits(get("whatsapp")),group=get("group"),unit=get("unit");
+    const selectedMode=get("mode"),message=get("body"),selectedHour=get("hour"),value=get("answer");
+    const phoneValid=v=>/^\+[1-9]\d{7,14}$/.test(v);
+    // Explicit validation rather than a silent native form block on mobile.
+    if(name.length<2||name.length>100)return showError("Informe seu nome completo (de 2 a 100 caracteres).","name");
+    if(!phoneValid(telegram))return showError("Confira o número do Telegram, incluindo DDD.","telegram");
+    if(!phoneValid(whatsapp))return showError("Confira o número do WhatsApp, incluindo DDD.","whatsapp");
+    if(group.length<2||group.length>100)return showError("Informe o nome do grupo (de 2 a 100 caracteres).","group");
+    if(unit.length<2||unit.length>100)return showError("Informe a unidade (de 2 a 100 caracteres).","unit");
+    if(!Object.prototype.hasOwnProperty.call(modes,selectedMode))return showError("Selecione a modalidade do grupo.","mode");
+    if(!message||message.length>1000)return showError("Informe a mensagem completa, com até 1000 caracteres.","body");
+    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(selectedHour))return showError("Escolha o horário do disparo.","hour");
+    if(!dates.length)return showError("Selecione pelo menos uma data no calendário.","dates");
+    if(dates.some(d=>Date.parse(d+"T"+selectedHour+":00-03:00")<=Date.now()+clockOffset||d>plus(today,verification?.max_days||90)))
+      return showError("Escolha datas e horários futuros (horário de Brasília).","hour");
+    if(!verification){
+      showError("A verificação precisa ser carregada. Aguarde ou tente carregar uma nova pergunta.");
+      if(!refreshing.current)newChallenge();
+      return;
+    }
+    if(refreshing.current)return showError("Aguarde a atualização da pergunta de segurança.");
+    if(!/^\d{1,3}$/.test(value)||Number(value)>100)return showError("Responda à pergunta de segurança com um número de 0 a 100.","answer");
+    if(!f.has("consent"))return showError("Marque a autorização para enviar sua solicitação.","consent");
+    await send({
+      name,telegram,whatsapp,unit,group,mode:selectedMode,
+      guide_name:selectedMode==="ok"?get("guide_name"):null,
+      trigger_text:selectedMode==="ok"?(get("trigger_text")||"OK"):null,body:message,
+      dates,hour:selectedHour,consent:true,challenge:verification.token,answer:Number(value),website:get("website")
+    });
   }
   return <main className="intake-page">
     <header className="intake-brand"><Logo/><span><ShieldCheck size={15}/> Formulário de solicitação</span></header>
     {receipt?<section className="intake-success card">
       <div className="intake-success-icon"><CheckCircle2 size={44}/></div>
-      <h1>Solicitação recebida!</h1>
+      <h1 tabIndex={-1} ref={receiptRef}>Solicitação recebida!</h1>
       <p>O atendimento irá conferir as informações e confirmar a disponibilidade. Nenhum disparo foi ativado e nenhum pagamento foi registrado.</p>
       <div className="intake-receipt"><span>Protocolo</span><strong>{receipt.receipt}</strong><div><span>{receipt.count} agendamento(s) solicitado(s)</span><b>{money(receipt.total)}</b></div></div>
       <a className="primary intake-submit" href={"https://wa.me/"+contact+"?text="+encodeURIComponent("Olá! Enviei uma solicitação ao Agenda Azul. Protocolo: "+receipt.receipt)} target="_blank" rel="noreferrer"><MessageCircle/> Falar com o atendimento</a>
       <button className="secondary" onClick={()=>location.reload()}>Fazer outra solicitação</button>
     </section>:<>
     <section className="intake-hero"><div className="intake-hero-icon"><CalendarDays/></div><div><h1>Solicitar agendamento</h1><p>Informe os dados do seu disparo no Telegram. Envie sua solicitação para nossa equipe conferir.</p></div></section>
-    <form className="intake-layout" onSubmit={submit}>
-      <div className="intake-fields card">
+    <form className="intake-layout" ref={formRef} noValidate onSubmit={submit}>
+      <fieldset className="intake-fields card" disabled={busy||uncertain}>
         <section className="intake-section">
           <div className="intake-section-heading"><Users/><div><h2>Seus dados</h2><p>Informações para identificação e contato.</p></div></div>
           <label>Nome completo<input name="name" required minLength={2} maxLength={100} autoComplete="name" placeholder="Seu nome completo"/></label>
@@ -125,23 +215,26 @@ export function PublicIntake(){
         </section>
         <section className="intake-section">
           <div className="intake-section-heading"><CalendarDays/><div><h2>Data e horário</h2><p>Selecione um ou mais dias com o mesmo horário e rascunho.</p></div></div>
-          <label>Horário do disparo (Brasília)<input type="time" required value={hour} onChange={e=>setHour(e.target.value)}/></label>
+          <label>Horário do disparo (Brasília)<input name="hour" type="time" required value={hour} onChange={e=>setHour(e.target.value)}/></label>
           <div ref={calendarRef}><Calendar selected={dates} onChange={setDates} today={today} limit={verification?.max_dates||14} maxDays={verification?.max_days||90}/></div>
           <button type="button" className="primary intake-review-link" onClick={()=>{reviewRef.current?.scrollIntoView({block:"start"});reviewRef.current?.focus({preventScroll:true});}}>Continuar para o resumo <ChevronRight size={18}/></button>
         </section>
-      </div>
+      </fieldset>
       <section className="intake-sidebar" aria-labelledby="resumo-heading" ref={reviewRef} tabIndex={-1}>
         <section className="intake-review card">
           <div className="intake-section-heading"><ClipboardList/><div><h2 id="resumo-heading">Resumo</h2><p>Confira antes de solicitar.</p></div></div>
           <div className="intake-summary"><div><span>Modalidade</span><b>{modes[mode]||"Não selecionada"}</b></div><div><span>Horário</span><b>{hour?hour+" · Brasília":"A definir"}</b></div><div><span>Datas</span><b>{dates.length||"Nenhuma"}</b></div>{dates.length>0&&<div className="intake-estimate"><span>Valor estimado</span><strong>{money(estimate)}</strong></div>}</div>
           <div className="intake-verify">
-            <label>Verificação: quanto é {verification?.question||"…"}?<input required type="number" inputMode="numeric" min="0" max="100" value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="Resposta"/></label>
-            <button type="button" className="link" disabled={loading||busy} onClick={newChallenge}><RefreshCw size={14}/> {loading?"Atualizando…":"Nova pergunta"}</button>
+            {verification?<label>Verificação: quanto é {verification.question}?<input name="answer" required type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} autoComplete="off" disabled={busy||uncertain||loading} value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="Resposta"/></label>:
+              <p role="status">{loading?"Carregando a verificação de segurança…":"A verificação ainda não foi carregada."}</p>}
+            {challengeError&&<p className="error" role="alert">{challengeError}</p>}
+            <button type="button" className="link" disabled={loading||busy||uncertain} onClick={()=>newChallenge()}><RefreshCw size={14}/> {loading?"Atualizando…":verification?"Nova pergunta":"Carregar verificação"}</button>
           </div>
-          <div className="intake-honeypot" aria-hidden="true"><input name="website" tabIndex={-1} autoComplete="off"/></div>
-          <label className="consent intake-consent"><input required type="checkbox" name="consent"/><span>Solicito este serviço e autorizo o uso dos dados para atendimento e organização. Autorizo o envio do rascunho no grupo e datas informados somente após confirmação do pagamento e vínculo autorizado por mim.</span></label>
-          {error&&<div tabIndex={-1} ref={errorRef} className="intake-error"><ErrorText msg={error}/>{!dates.length&&<button type="button" className="link" onClick={()=>{calendarRef.current?.scrollIntoView({block:"center"});calendarRef.current?.querySelector("button.calendar-day:not(:disabled)")?.focus({preventScroll:true});}}>Voltar ao calendário</button>}</div>}
-          <button className="primary intake-submit" type="submit" disabled={busy||loading||!verification}>{busy?"Enviando…":"Enviar solicitação"}<Send size={18}/></button>
+          <input type="hidden" name="website" value="" readOnly autoComplete="off"/>
+          <label className="consent intake-consent"><input required type="checkbox" name="consent" disabled={busy||uncertain}/><span>Solicito este serviço e autorizo o uso dos dados para atendimento e organização. Autorizo o envio do rascunho no grupo e datas informados somente após confirmação do pagamento e vínculo autorizado por mim.</span></label>
+          {error&&<div tabIndex={-1} ref={errorRef} className="intake-error"><ErrorText msg={error}/>{fieldError&&<button type="button" className="link" onClick={correctField}>{fieldError==="dates"?"Voltar ao calendário":"Corrigir campo"}</button>}</div>}
+          <button className="primary intake-submit" type="submit" disabled={busy} aria-busy={busy}>{busy?"Enviando…":uncertain?"Confirmar envio novamente":"Enviar solicitação"}<Send size={18}/></button>
+          {busy&&<small role="status">Enviando ao servidor. Aguarde a confirmação.</small>}
           <small className="intake-safe"><ShieldCheck size={15}/> Não informe códigos de login ou senhas neste formulário.</small>
         </section>
       </section>

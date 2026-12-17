@@ -233,3 +233,32 @@ python -m playwright install chromium
 # Com a API de teste local em execução e a senha definida para o teste:
 MOBILE_TEST_URL=http://127.0.0.1:8700 MOBILE_TEST_PASSWORD='senha-local-de-teste' python tests/mobile_smoke.py
 ```
+
+## Formulário resiliente (correção de envio e verificação)
+
+- A pergunta de segurança mantém validade de duas horas e usa um token aleatório
+  de uso único, independente do IP. Trocar de Wi-Fi para dados móveis não a
+  invalida. A proteção de tentativas e os limites por IP e por telefone continuam
+  ativos; a soma não é um CAPTCHA robusto contra automação.
+- Uma resposta incorreta permite corrigir a mesma pergunta (até cinco tentativas).
+  Se a pergunta expirar, a interface carrega outra, mantendo os campos, datas
+  e autorização preenchidos. Quando a verificação não carregar, use **Carregar
+  verificação**.
+- Os campos obrigatórios são validados explicitamente e a tela exibe o motivo
+  quando o envio for impedido. O botão **Corrigir campo** leva ao campo indicado.
+- Se a conexão cair durante o envio, o formulário mantém os dados em memória.
+  **Confirmar envio novamente** repete o mesmo pedido: o servidor retorna o
+  protocolo já emitido, se houver, sem duplicar a solicitação. Não recarregue
+  ou feche a página enquanto estiver confirmando o envio.
+- O frontend informa falhas de conexão e encerra esperas de rede excessivas.
+  Uma falha de resposta não é tratada como confirmação de envio.
+
+Para instalar sobre a versão Mobile, substitua os arquivos no GitHub e faça
+Manual Deploy de `agenda-api`. Não há alteração de schema, configuração,
+motor FLASH ou worker. Confirme se o deploy terminou e abra o link público
+em uma nova aba. Confira a aba Solicitações antes de pedir a clientes que
+reenviem formulários da versão antiga.
+
+Os testes de regressão incluem troca de IP, expiração, limite de respostas
+incorretas, oito reenvios concorrentes (um único pedido), recuperação de conexão
+depois do commit, validação dos campos no smartphone e aprovação no painel.

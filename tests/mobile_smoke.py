@@ -61,7 +61,17 @@ def run():
         # Real submission via browser on the smallest screen, with all three
         # modalities covered by the API tests and the conditional form exercised here.
         page.set_viewport_size({"width":320,"height":710})
+        # Simulate a failed initial request: retry without refreshing the page.
+        page.route("**/api/intake/challenge",lambda route:route.abort(),times=1)
         page.goto(BASE+"/solicitar")
+        expect(page.get_by_text("Não foi possível carregar a verificação.",exact=False)).to_be_visible()
+        page.get_by_role("button",name="Carregar verificação").click()
+        expect(page.locator('[name="answer"]')).to_be_visible()
+        # Native validation must not silently block a touch submission.
+        page.get_by_role("button",name="Enviar solicitação").click()
+        expect(page.get_by_role("alert")).to_have_text("Informe seu nome completo (de 2 a 100 caracteres).")
+        page.get_by_role("button",name="Corrigir campo").click()
+        expect(page.locator('[name="name"]')).to_be_focused()
         page.locator('[name="name"]').fill("Cliente Mobile Teste")
         page.locator('[name="telegram"]').fill("11987654321")
         page.locator('[name="whatsapp"]').fill("11987654321")
@@ -79,6 +89,7 @@ def run():
         day = page.locator(".calendar-day:not(:disabled)").first
         expect(page.locator(".intake-review-link")).to_be_visible()
         page.get_by_role("button", name="Continuar para o resumo").click()
+        expect(page.locator(".intake-verify label")).to_be_visible()
         question = page.locator(".intake-verify label").inner_text()
         nums = re.search(r"(\d+)\s*\+\s*(\d+)",question)
         assert nums, question
@@ -92,8 +103,42 @@ def run():
         day.click()
         page.get_by_role("button",name="Continuar para o resumo").click()
         expect(page.locator('[name="name"]')).to_have_value("Cliente Mobile Teste")
-        page.get_by_role("button", name="Enviar solicitação").click()
+        page.locator('[name="consent"]').uncheck()
+        page.get_by_role("button",name="Enviar solicitação").click()
+        expect(page.get_by_role("alert")).to_have_text("Marque a autorização para enviar sua solicitação.")
+        page.locator('[name="consent"]').check()
+        page.locator('[name="answer"]').fill(str(answer+1))
+        page.get_by_role("button",name="Enviar solicitação").click()
+        expect(page.get_by_role("alert")).to_have_text("A soma está incorreta. Confira a resposta e tente novamente.")
+        assert page.locator(".intake-verify label").inner_text()==question
+        page.locator('[name="answer"]').fill(str(answer))
+        # Expiry response: a new challenge appears, all other fields preserved.
+        page.route("**/api/intake",lambda route:route.fulfill(status=422,json={"detail":"Verificação expirada. Gere uma nova pergunta."},headers={"X-Intake-Error":"challenge_expired"}),times=1)
+        page.get_by_role("button",name="Enviar solicitação").click()
+        expect(page.get_by_role("alert")).to_contain_text("A verificação expirou.")
+        expect(page.locator('[name="answer"]')).to_be_enabled()
+        expect(page.locator('[name="answer"]')).to_have_value("")
+        expect(page.locator('[name="name"]')).to_have_value("Cliente Mobile Teste")
+        expect(page.locator('[name="consent"]')).to_be_checked()
+        nums=re.search(r"(\d+)\s*\+\s*(\d+)",page.locator(".intake-verify label").inner_text())
+        page.locator('[name="answer"]').fill(str(sum(map(int,nums.groups()))))
+
+        # Server commits the request but the mobile connection loses the result.
+        # The retry must retrieve the protocol, not duplicate the submission.
+        committed=[]
+        def lose_response(route):
+            response=route.fetch()
+            assert response.ok,response.text()
+            committed.append(response.json()["receipt"])
+            route.abort()
+        page.route("**/api/intake",lose_response,times=1)
+        page.get_by_role("button",name="Enviar solicitação").click()
+        expect(page.get_by_role("button",name="Confirmar envio novamente")).to_be_visible()
+        expect(page.get_by_role("alert")).to_contain_text("Ainda não conseguimos confirmar")
+        page.get_by_role("button",name="Confirmar envio novamente").click()
         expect(page.get_by_role("heading", name="Solicitação recebida!")).to_be_visible(timeout=10000)
+        assert page.locator(".intake-receipt > strong").inner_text()==committed[0]
+        print("FORM failure recovery: initial load, missing fields, consent, wrong sum, expiry, lost response: OK",flush=True)
         receipt = page.locator(".intake-receipt > strong").inner_text()
         no_overflow(page,"receipt 320px")
         print(f"FORM submitted, receipt {receipt}: OK", flush=True)

@@ -484,7 +484,9 @@ async def test_public_intake_moderation_payment_and_privacy(service):
         assert r.status_code==200,r.text
         assert r.json()["count"]==2 and r.json()["total"]==12000
         assert "telegram" not in r.text and "body" not in r.text
-        assert (await public.post("/api/intake",json=payload)).status_code in (409,422)
+        replay=await public.post("/api/intake",json=payload)
+        assert replay.status_code==200 and replay.json()==r.json()
+        assert (await public.post("/api/intake",json={**payload,"body":"alterada"})).status_code==409
         listed=await service.get("/api/intake/requests",params={"q":telegram})
         assert listed.status_code==200,listed.text
         row=listed.json()[0]
@@ -538,3 +540,57 @@ async def test_public_intake_moderation_payment_and_privacy(service):
         due=next(r for r in await agent.fetch_due(pool) if r["id"]==UUID(bid))
         assert due["body"]==payload["body"] and due["mode"]=="ok" and due["guide"]==123456
         await pool.execute("UPDATE bookings SET state='cancelled',session_enc=NULL WHERE id=$1", UUID(bid))
+
+async def test_intake_mobile_network_expiry_and_retries(service):
+    """Proof survives IP changes, wrong answers are counted, and retries are atomic."""
+    from server.domain import digest
+
+    pool=api.app.state.db
+    headers={"X-Azul":"1"}
+    addr_a=("198.51.100.10",12345)
+    addr_b=("203.0.113.20",45678)
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app,client=addr_a),base_url="https://local",headers=headers) as first,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app,client=addr_b),base_url="https://local",headers=headers) as second,
+    ):
+        token=(await first.get("/api/intake/challenge")).json()
+        assert token["expires_in"]==7200
+        answer=sum(map(int,token["question"].split("+")))
+        phone="+5511"+str(secrets.randbelow(10**9)).zfill(9)
+        payload={"name":"Cliente teste rede móvel","telegram":phone,"whatsapp":phone,
+                 "unit":"Unidade de teste","group":"Grupo de teste","mode":"closed",
+                 "body":"Teste local","dates":[(now()+timedelta(days=4)).date().isoformat()],
+                 "hour":"20:00","consent":True,"challenge":token["token"],"answer":answer}
+        # A different mobile IP must not invalidate a correct arithmetic answer.
+        wrong=await second.post("/api/intake",json={**payload,"answer":answer+1})
+        assert wrong.status_code==422 and wrong.headers["X-Intake-Error"]=="challenge_wrong"
+        assert await pool.fetchval("SELECT attempts FROM intake_challenges WHERE token_hash=$1",digest(token["token"]))==1
+        # Parallel clicks / connection retries all receive the exact same protocol.
+        replies=await asyncio.gather(*(second.post("/api/intake",json=payload) for _ in range(8)))
+        assert all(r.status_code==200 for r in replies), [r.text for r in replies]
+        assert len({r.json()["receipt"] for r in replies})==1
+        assert await pool.fetchval("SELECT count(*) FROM intake_requests WHERE telegram_phone=$1",phone)==1
+        retry=await first.post("/api/intake",json=payload)
+        assert retry.status_code==200 and retry.json()==replies[0].json()
+        assert (await first.post("/api/intake",json={**payload,"answer":answer+1})).status_code==409
+        assert (await first.post("/api/intake",json={**payload,"group":"Outro grupo"})).status_code==409
+
+        # A genuinely expired challenge asks for refresh (not 'wrong answer').
+        expired=(await first.get("/api/intake/challenge")).json()
+        await pool.execute("UPDATE intake_challenges SET expires=now()-interval '1 second' WHERE token_hash=$1",digest(expired["token"]))
+        attempt=await second.post("/api/intake",json={**payload,"challenge":expired["token"],"answer":sum(map(int,expired["question"].split("+")))})
+        assert attempt.status_code==422 and attempt.headers["X-Intake-Error"]=="challenge_expired"
+
+        limited=(await first.get("/api/intake/challenge")).json()
+        correct=sum(map(int,limited["question"].split("+")))
+        limited_payload={**payload,"challenge":limited["token"]}
+        for i in range(5):
+            attempt=await second.post("/api/intake",json={**limited_payload,"answer":correct+1})
+            assert attempt.status_code==422
+            assert attempt.headers["X-Intake-Error"]==("challenge_wrong" if i<4 else "challenge_expired")
+        assert await pool.fetchval("SELECT attempts FROM intake_challenges WHERE token_hash=$1",digest(limited["token"]))==5
+        locked=await second.post("/api/intake",json={**limited_payload,"answer":correct})
+        assert locked.status_code==422 and locked.headers["X-Intake-Error"]=="challenge_expired"
+        fresh=(await second.get("/api/intake/challenge")).json()
+        recovered=await second.post("/api/intake",json={**payload,"challenge":fresh["token"],"answer":sum(map(int,fresh["question"].split("+")))})
+        assert recovered.status_code==200

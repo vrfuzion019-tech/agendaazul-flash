@@ -13,6 +13,8 @@ from .domain import BRT, digest, now, price_for
 
 MAX_DATES = 14
 MAX_DAYS = 90
+CHALLENGE_HOURS = 2
+MAX_ATTEMPTS = 5
 
 
 def client_key(request):
@@ -53,53 +55,100 @@ async def challenge(request: Request, c=Depends(db)):
     a,b = secrets.randbelow(12)+3,secrets.randbelow(12)+3
     async with c.transaction():
         await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,91721))", address)
-        await c.execute("DELETE FROM intake_challenges WHERE expires < now()-interval '1 hour'")
+        await c.execute("DELETE FROM intake_challenges WHERE expires < now()-interval '24 hours'")
         count = await c.fetchval("""SELECT count(*) FROM intake_challenges
             WHERE client_hash=$1 AND created>now()-interval '10 minutes'""", address)
-        ensure(count < 50, "Muitas tentativas. Aguarde alguns minutos.", 429)
+        ensure(count < 120, "Muitas tentativas. Aguarde alguns minutos.", 429)
         await c.execute("""INSERT INTO intake_challenges(token_hash,client_hash,answer,expires)
-            VALUES($1,$2,$3,now()+interval '30 minutes')""", digest(token), address, a+b)
-    return {"token":token,"question":f"{a} + {b}","now":now(),"max_dates":MAX_DATES,"max_days":MAX_DAYS}
+            VALUES($1,$2,$3,now()+($4::int * interval '1 hour'))""", digest(token), address, a+b, CHALLENGE_HOURS)
+    return {"token":token,"question":f"{a} + {b}","now":now(),"max_dates":MAX_DATES,"max_days":MAX_DAYS,"expires_in":CHALLENGE_HOURS*3600}
+
+
+def intake_error(code, message, status=422):
+    # Preserve the string detail for previously loaded frontend versions.
+    return HTTPException(status, message, headers={"X-Intake-Error": code})
+
+
+def receipt(row):
+    return {"receipt":str(row["id"]).split("-")[0].upper(),
+            "count":len(row["scheduled"]), "total":sum(row["prices"]),
+            "status":row["status"]}
+
+
+def same_request(row, data, when):
+    return (row["name"] == data.name and row["telegram_phone"] == data.telegram
+            and row["whatsapp"] == data.whatsapp and row["unit_name"] == data.unit
+            and row["group_name"] == data.group and row["mode"] == data.mode
+            and row["guide_name"] == ((data.guide_name or None) if data.mode == "ok" else None)
+            and row["trigger_text"] == ((data.trigger_text or "OK") if data.mode == "ok" else None)
+            and row["body"] == data.body and list(row["scheduled"]) == when)
 
 
 @app.post("/api/intake")
 async def submit_request(data: SubmitRequest, request: Request, c=Depends(db)):
     ensure(not base.DEMO, "Formulário público indisponível na demonstração.", 403)
     ensure(not data.website, "Não foi possível processar o formulário.", 422)
-    stamp = now()
     ensure(len(set(data.dates)) == len(data.dates), "Selecione datas diferentes.", 422)
     hh,mm = map(int,data.hour.split(":"))
     when = [datetime.combine(d,time(hh,mm),BRT) for d in sorted(data.dates)]
-    ensure(all(stamp < d and d.date() <= stamp.date()+timedelta(days=MAX_DAYS) for d in when),
-           f"Escolha horários futuros nos próximos {MAX_DAYS} dias.", 422)
-    costs = [price_for(stamp,d) for d in when]
     key = digest(data.challenge)
     address = client_key(request)
-    # Count even an incorrect arithmetic answer; each successful token is single use.
-    proof = await c.fetchrow("""UPDATE intake_challenges SET attempts=attempts+1
-        WHERE token_hash=$1 AND client_hash=$2 AND expires>now() AND attempts<5 AND NOT used
-        RETURNING answer""",key,address)
-    ensure(proof and proof["answer"]==data.answer, "Verificação inválida ou expirada. Atualize a pergunta.",422)
+    failure = None
+    # The unpredictable, single-use challenge token identifies this form.
+    # Do not bind proof to IP: mobile networks and reverse proxies can change IP
+    # during the form. IP is still used to limit issuance/submission rates.
+    # Lock the challenge so concurrent retries can never create two requests.
     async with c.transaction():
-        claimed = await c.fetchval("""UPDATE intake_challenges SET used=true
-            WHERE token_hash=$1 AND client_hash=$2 AND NOT used AND expires>now()
-            RETURNING token_hash""",key,address)
-        ensure(claimed, "Este formulário já foi enviado. Atualize a página para uma nova solicitação.",409)
-        # Rate-limit pending intake by IP and phone without disclosing account existence.
-        await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,91722))", address)
-        await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,91723))", data.telegram)
-        entries = await c.fetchval("""SELECT count(*) FROM intake_requests
-            WHERE created>now()-interval '1 hour' AND (client_hash=$1 OR telegram_phone=$2)""",address,data.telegram)
-        ensure(entries<12,"Muitas solicitações recentes. Fale com o atendimento.",429)
-        rid=await c.fetchval("""INSERT INTO intake_requests
-            (name,telegram_phone,whatsapp,unit_name,group_name,mode,guide_name,trigger_text,body,
-             scheduled,prices,consent_at,client_hash,challenge_hash)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id""",
-            data.name,data.telegram,data.whatsapp,data.unit,data.group,data.mode,
-            (data.guide_name or None) if data.mode=="ok" else None,
-            (data.trigger_text or "OK") if data.mode=="ok" else None,
-            data.body,when,costs,stamp,address,key)
-    return {"receipt":str(rid).split("-")[0].upper(),"count":len(when),"total":sum(costs),"status":"pending"}
+        proof = await c.fetchrow("""SELECT answer,attempts,used,expires
+            FROM intake_challenges WHERE token_hash=$1 FOR UPDATE""", key)
+        if not proof:
+            raise intake_error("challenge_expired", "Verificação expirada. Gere uma nova pergunta.")
+        if proof["used"]:
+            # A slow/lost response must not turn a committed request into an
+            # apparent failure or create a duplicate. Only replay an identical
+            # submission with the correct secret answer and token.
+            row = await c.fetchrow("SELECT * FROM intake_requests WHERE challenge_hash=$1",key)
+            if proof["answer"] == data.answer and row and same_request(row,data,when):
+                return receipt(row)
+            raise intake_error("challenge_used","Esta verificação já foi usada. Confira se o pedido foi recebido antes de criar outro.",409)
+        stamp = now()
+        if proof["expires"] <= stamp or proof["attempts"] >= MAX_ATTEMPTS:
+            raise intake_error("challenge_expired","Verificação expirada ou limite de tentativas atingido. Gere uma nova pergunta.")
+        if proof["answer"] != data.answer:
+            await c.execute("UPDATE intake_challenges SET attempts=attempts+1 WHERE token_hash=$1",key)
+            if proof["attempts"]+1 >= MAX_ATTEMPTS:
+                failure = intake_error("challenge_expired","Limite de tentativas atingido. Gere uma nova pergunta.")
+            else:
+                failure = intake_error("challenge_wrong","A soma está incorreta. Confira a resposta e tente novamente.")
+        else:
+            # Validate dates after idempotent replay: an existing request's
+            # protocol remains retrievable even if its scheduled time passed.
+            ensure(all(stamp < d and d.date() <= stamp.date()+timedelta(days=MAX_DAYS) for d in when),
+                   f"Escolha horários futuros nos próximos {MAX_DAYS} dias.", 422)
+            costs = [price_for(stamp,d) for d in when]
+            await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,91722))", address)
+            await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,91723))", data.telegram)
+            # Allow unrelated clients sharing a mobile carrier/proxy IP;
+            # maintain the stricter per-phone and broader per-IP limits.
+            phone_entries = await c.fetchval("""SELECT count(*) FROM intake_requests
+                WHERE created>now()-interval '1 hour' AND telegram_phone=$1""",data.telegram)
+            ip_entries = await c.fetchval("""SELECT count(*) FROM intake_requests
+                WHERE created>now()-interval '1 hour' AND client_hash=$1""",address)
+            ensure(phone_entries<12 and ip_entries<120,"Muitas solicitações recentes. Aguarde ou fale com o atendimento.",429)
+            row=await c.fetchrow("""INSERT INTO intake_requests
+                (name,telegram_phone,whatsapp,unit_name,group_name,mode,guide_name,trigger_text,body,
+                 scheduled,prices,consent_at,client_hash,challenge_hash)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                RETURNING id,scheduled,prices,status""",
+                data.name,data.telegram,data.whatsapp,data.unit,data.group,data.mode,
+                (data.guide_name or None) if data.mode=="ok" else None,
+                (data.trigger_text or "OK") if data.mode=="ok" else None,
+                data.body,when,costs,stamp,address,key)
+            await c.execute("UPDATE intake_challenges SET used=true WHERE token_hash=$1",key)
+    # Incorrect answers must commit the attempt counter (not roll it back).
+    if failure:
+        raise failure
+    return receipt(row)
 
 
 @app.get("/api/intake/requests")
