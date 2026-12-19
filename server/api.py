@@ -939,6 +939,32 @@ async def revoke_session(bid: UUID, c=Depends(admin)):
 
 
 
+@app.post("/api/bookings/{bid}/session/relogin")
+async def relogin_session(bid: UUID, c=Depends(admin)):
+    """Renova a sessão gerenciada antes da janela de preparação do worker."""
+    ensure(not DEMO, "Indisponível na demonstração.", 403)
+    pre = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")) + 2)
+    async with c.transaction():
+        row = await c.fetchrow(
+            "SELECT session_enc, session_phone, state, scheduled FROM bookings WHERE id=$1 FOR UPDATE",
+            bid,
+        )
+        ensure(row and row["session_enc"], "Sessão não encontrada. Faça o login primeiro.", 404)
+        ensure(row["state"] == "linked", "Só é possível renovar o acesso de um agendamento vinculado.")
+        ensure(now() + pre < row["scheduled"],
+               "O envio já entrou na janela de preparação. Renove o acesso antes desse período.")
+        try:
+            result = await telelogin.relogin(row["session_enc"], row["session_phone"])
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        await c.execute(
+            "UPDATE bookings SET session_enc=$2, session_at=now() WHERE id=$1",
+            bid, result["session_enc"],
+        )
+        await record(c, bid, "session_relogin")
+    return {"ok": True, "message": result["message"]}
+
+
 from . import personal  # registra rotas de sessões pessoais
 from . import intake  # formulário público e conferência administrativa
 

@@ -88,9 +88,17 @@ export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
       setReload(x=>x+1); onChange("Sessão removida do painel.");
     } catch(e){fail(e.message);} finally{setBusy("");}
   }
+  async function relogin(account) {
+    if (!window.confirm("Renovar o acesso desta conta agora (re-login)? O sistema fará um novo login lendo o código de confirmação enviado pelo próprio Telegram na conta vinculada. Use antes da janela de preparação do envio programado.")) return;
+    setBusy(account.id); fail("");
+    try {
+      const r = await api("telegram-sessions/"+account.id+"/relogin", {});
+      setReload(x=>x+1); onChange(r.message || "Re-login concluído. Sessão renovada.");
+    } catch(e){fail(e.message);} finally{setBusy("");}
+  }
   return <section className="card personal-panel">
     <div className="sectionhead">
-      <div><h2>Minhas contas Telegram</h2><p className="hint">Conecte seu número e programe mensagens nos seus grupos.</p></div>
+      <div><h2>Minhas contas Telegram</h2><p className="hint">Conecte seu número e programe mensagens nos seus grupos. Use Re-login para renovar o acesso antes do envio programado; o código de confirmação é lido na própria conta.</p></div>
       <button className="secondary" disabled={!!busy} onClick={()=>setReload(x=>x+1)}><RefreshCw/> Atualizar</button>
     </div>
     <ErrorText msg={error} />
@@ -106,6 +114,7 @@ export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
         <span className="personal-saved">Sessão salva</span>
         <div className="personal-account-actions">
           <button className="primary" disabled={!!busy} onClick={()=>onProgram(a)}><Send/> Programar mensagem</button>
+          <button className="secondary" disabled={!!busy} onClick={()=>relogin(a)} title="Renovar o acesso antes da tarefa programada (re-login)"><RefreshCw/> Re-login</button>
           <button className="secondary" disabled={!!busy} onClick={()=>remove(a)}><Trash2/> Remover</button>
         </div>
       </div>)}

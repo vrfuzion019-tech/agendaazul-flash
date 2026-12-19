@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink } from "lucide-react";
+import { Check, ExternalLink, RefreshCw } from "lucide-react";
 import {
   api,
   Badge,
@@ -232,7 +232,7 @@ const actionNames = {
   resolve_sent: "Entrega confirmada",
   resolve_failed: "Falha confirmada",
   edit: "Agendamento editado",
-  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",
+  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",session_relogin:"Sessão renovada (re-login)",
 };
 const reasons = {
   telegram_denied: "O Telegram recusou a operação.",
@@ -364,6 +364,26 @@ export function Details({ id, formKey, onChange, close }) {
               <b>
                 {r.session_phone} · {r.chat_id ? "grupo definido" : "escolha o grupo"}
               </b>
+              <button
+                className="ghost"
+                disabled={busy}
+                title="Renovar o acesso antes da tarefa programada (re-login)"
+                onClick={async () => {
+                  if (!window.confirm("Renovar o acesso desta conta agora (re-login)? O sistema fará um novo login lendo o código de confirmação enviado pelo próprio Telegram na conta vinculada. Disponível apenas antes da janela de preparação do envio.")) return;
+                  saving(true);
+                  try {
+                    await api("bookings/" + id + "/session/relogin", {});
+                    await get();
+                    onChange("Re-login concluído. Sessão renovada.");
+                  } catch (e) {
+                    fail(e.message);
+                  } finally {
+                    saving(false);
+                  }
+                }}
+              >
+                <RefreshCw /> Re-login
+              </button>
               <button
                 className="ghost"
                 disabled={busy}
@@ -878,7 +898,9 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
       <p className="hint">
         A autorização do Telegram é uma etapa separada. Vincule somente uma conta com
         consentimento do titular. Não solicite códigos ou senhas pelo WhatsApp.
-        A sessão é temporária e será apagada após o envio.
+        A sessão é temporária e será apagada após o envio. Antes da janela de
+        preparação, o botão Re-login renova o acesso lendo o código de confirmação
+        enviado pelo próprio Telegram na conta vinculada.
       </p>
       <ErrorText msg={error}/>
       {msg && <p className="ok-msg">{msg}</p>}

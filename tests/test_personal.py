@@ -72,3 +72,92 @@ async def test_only_listed_group_can_be_scheduled():
     with pytest.raises(HTTPException) as err:
         await personal.program(c.aid,data.model_copy(update={"mode":"ok"}),c)
     assert err.value.status_code==422
+
+
+class FakeMessage:
+    def __init__(self, mid, text, code=None):
+        self.id=mid
+        self.message=text
+        self._code=code
+    def get_entities_text(self, cls):
+        return [(cls,self._code)] if self._code else []
+
+
+class FakeReader:
+    def __init__(self, incoming, authorized=True, user_id=123):
+        self.incoming=incoming
+        self.authorized=authorized
+        self.user_id=user_id
+    async def connect(self): pass
+    async def disconnect(self): pass
+    async def is_user_authorized(self): return self.authorized
+    async def get_me(self): return SimpleNamespace(id=self.user_id,bot=False,phone="5511999999999",first_name="Teste")
+    async def get_messages(self, peer, limit=1): return []
+    async def iter_messages(self, peer, min_id=0, limit=10):
+        for m in self.incoming:
+            if m.id>min_id: yield m
+
+
+class FakeFresh:
+    def __init__(self, sign_error=None, user_id=123):
+        self.sign_error=sign_error
+        self.user_id=user_id
+        self.signed=False
+    async def connect(self): pass
+    async def disconnect(self): pass
+    async def send_code_request(self, phone): return SimpleNamespace(phone_code_hash="hash")
+    async def sign_in(self, **kwargs):
+        if self.sign_error: raise self.sign_error
+        self.signed=True
+    async def get_me(self): return SimpleNamespace(id=self.user_id,bot=False,phone="5511999999999",first_name="Teste")
+    session=SimpleNamespace(save=lambda:"new-session")
+
+
+def setup_relogin(monkeypatch, reader, fresh):
+    clients=iter([reader,fresh])
+    monkeypatch.setattr(telelogin,"decrypt_session",lambda token:"raw")
+    monkeypatch.setattr(telelogin,"encrypt_session",lambda raw:"enc:"+raw)
+    monkeypatch.setattr(telelogin,"telegram_client",lambda session="":next(clients))
+    monkeypatch.setattr(telelogin.asyncio,"sleep",lambda s:_noop())
+
+async def _noop(): pass
+
+
+async def test_relogin_reads_code_from_own_account(monkeypatch):
+    reader=FakeReader([FakeMessage(10,"Código de login: 24681. Não informe a ninguém.",code="24681")])
+    fresh=FakeFresh()
+    setup_relogin(monkeypatch,reader,fresh)
+    result=await telelogin.relogin("enc:old","+5511999999999")
+    assert fresh.signed
+    assert result["session_enc"]=="enc:new-session"
+    assert result["user_id"]==123
+    assert result["session_phone"]=="+5511999999999"
+
+
+async def test_relogin_keeps_old_session_on_2fa(monkeypatch):
+    reader=FakeReader([FakeMessage(11,"Login code: 13579",code="13579")])
+    fresh=FakeFresh(sign_error=telelogin.errors.SessionPasswordNeededError(request=None))
+    setup_relogin(monkeypatch,reader,fresh)
+    with pytest.raises(RuntimeError,match="duas etapas"):
+        await telelogin.relogin("enc:old","+5511999999999")
+
+
+async def test_relogin_rejects_different_account(monkeypatch):
+    reader=FakeReader([FakeMessage(12,"Código: 99999",code="99999")])
+    fresh=FakeFresh(user_id=999)
+    setup_relogin(monkeypatch,reader,fresh)
+    with pytest.raises(RuntimeError,match="outra conta"):
+        await telelogin.relogin("enc:old","+5511999999999")
+
+
+async def test_relogin_requires_authorized_session(monkeypatch):
+    reader=FakeReader([],authorized=False)
+    fresh=FakeFresh()
+    setup_relogin(monkeypatch,reader,fresh)
+    with pytest.raises(RuntimeError,match="expirou"):
+        await telelogin.relogin("enc:old","+5511999999999")
+
+
+def test_extract_login_code_fallback_without_entity():
+    assert telelogin._extract_login_code(FakeMessage(1,"Código de login: 24681. Não informe."))=="24681"
+    assert telelogin._extract_login_code(FakeMessage(1,"Mensagem sem código.")) is None

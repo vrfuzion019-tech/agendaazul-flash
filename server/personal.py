@@ -155,6 +155,29 @@ async def remove(aid: UUID, c=Depends(admin)):
     return {"ok": True}
 
 
+@app.post("/api/telegram-sessions/{aid}/relogin")
+async def relogin_account(aid: UUID, c=Depends(admin)):
+    """Renova a sessão antes da tarefa programada, lendo o código na própria conta."""
+    enabled()
+    async with c.transaction():
+        ensure(await c.fetchval(f"SELECT pg_try_advisory_xact_lock({LOCK_SQL})", str(aid)),
+               "Sessão em uso pelo worker. Aguarde o envio terminar para renovar o acesso.")
+        account = await get_account(c, aid)
+        ensure(not await c.fetchval("SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='sending' LIMIT 1", aid),
+               "Aguarde o envio em andamento.")
+        ensure(not await c.fetchval("SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='linked' AND scheduled<=$2 LIMIT 1", aid, now() + PRE),
+               "Há um envio entrando na janela de preparação. Renove o acesso antes desse período ou após o envio.")
+        try:
+            result = await telelogin.relogin(account["session_enc"], account["phone"])
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        row = await c.fetchrow(
+            "UPDATE telegram_accounts SET session_enc=$2, connected_at=now() WHERE id=$1 RETURNING connected_at",
+            aid, result["session_enc"],
+        )
+    return {"ok": True, "connected_at": row["connected_at"], "message": result["message"]}
+
+
 @app.post("/api/telegram-sessions/{aid}/messages")
 async def program(aid: UUID, data: Program, c=Depends(admin)):
     enabled()
