@@ -1,3 +1,4 @@
+import {BookingStatus, BookingNote, useSavedNumbers} from "./bookingStatus";
 import React, { useEffect, useState } from "react";
 import { Check, ExternalLink, RefreshCw } from "lucide-react";
 import {
@@ -244,6 +245,7 @@ const reasons = {
   late: "Janela de envio encerrada.",
 };
 export function Details({ id, formKey, onChange, close }) {
+  const numbers=useSavedNumbers(true,id);
   const [r, set] = useState(null),
     [key, setKey] = useState(formKey),
     [pos, position] = useState(""),
@@ -341,12 +343,9 @@ export function Details({ id, formKey, onChange, close }) {
     <div className="flow">
       <div className="line identity">
         <Person row={r} />
-        <Badge
-          state={
-            r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending":r.delivery === "manual" && r.state === "ready" ? "manual" : r.state
-          }
-        />
+        <BookingStatus row={r} numbers={numbers}/>
       </div>
+      <BookingNote row={r} numbers={numbers}/>
       
       {(r.delivery === "managed" || !r.delivery) && r.consent && r.paid && ["ready", "linked"].includes(r.state) && (
         <div className="managed-login-block">

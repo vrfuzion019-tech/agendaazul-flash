@@ -1,3 +1,4 @@
+import {BookingStatus, BookingNote, useSavedNumbers} from "./bookingStatus";
 import React, { useEffect, useState, useRef } from "react";
 import { Smartphone, Plus, RefreshCw, Send, Trash2, Users, Zap, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
@@ -201,6 +202,7 @@ function mergeSchedules(bookings, messages, {day,end,q,status,now}) {
 }
 
 export function ScheduledMessages({version,onChange,bookings,open,day,end,q,status,offset,skip,now,children}) {
+  const numbers=useSavedNumbers(true,version);
   const [rows,setRows]=useState(null);
   const [err,fail]=useState("");
   const [busy,setBusy]=useState("");
@@ -241,9 +243,10 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
     {(rows===null&&!err)||!bookings?<p className="hint">Carregando mensagens…</p>:!visible.length?<p className="hint">{err?"Não foi possível carregar todos os disparos.":"Nenhum disparo programado nesta página."}</p>:<div className="personal-accounts">{visible.map(({row:r,booking})=>booking?(
       <article key={"booking-"+r.id} className="personal-message">
         <div className="personal-message-top"><b><Users size={16}/> {r.group_name||"A definir"}</b>
-          <Badge state={r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending":r.delivery==="manual"&&r.state==="ready"?"manual":r.state}/>
+          <BookingStatus row={r} numbers={numbers}/>
         </div>
         <small>{r.name} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]||"Aguardando dados"}</small>
+        <BookingNote row={r} numbers={numbers}/>
         <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>
       </article>
     ):<article key={"manual-"+r.id} className="personal-message">
