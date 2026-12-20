@@ -523,7 +523,7 @@ export function ClientForm({ token }) {
                   ? "Eu confirmarei a mensagem no meu Telegram."
                   : "Autorizo o disparo automático da mensagem no grupo indicado."}{" "}
                 {delivery === "managed" &&
-                  "Autorizo também a renovação do acesso (re-login) antes do horário programado: o sistema poderá ler o código de confirmação enviado pelo próprio Telegram na conta vinculada, sem solicitar códigos ou senhas a mim. "}
+                  "Autorizo também a conexão automática e a renovação do acesso (re-login) antes do horário programado: o sistema poderá ler o código de confirmação enviado pelo próprio Telegram na conta vinculada, sem solicitar códigos ou senhas a mim. "}
                 A devolução depende da posição no grupo.
               </span>
             </label>

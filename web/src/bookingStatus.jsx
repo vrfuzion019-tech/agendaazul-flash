@@ -39,7 +39,7 @@ export function pendingInfo(r, numbers) {
   }
   if (numbers===false) return ["Vínculo pendente","Não foi possível conferir as contas salvas. A consulta será repetida automaticamente."];
   if (numbers && numbers.has(numberOf(r.telegram_phone || r.phone))) {
-    return ["Conta encontrada","Este número já consta em Sessões. Falta confirmar o vínculo deste agendamento com a cliente."];
+    return ["Conta encontrada","Este número já consta em Sessões. Abra os detalhes e use Conectar automaticamente para vincular este agendamento sem pedir código à cliente."];
   }
   return null;
 }

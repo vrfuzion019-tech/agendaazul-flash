@@ -161,3 +161,66 @@ async def test_relogin_requires_authorized_session(monkeypatch):
 def test_extract_login_code_fallback_without_entity():
     assert telelogin._extract_login_code(FakeMessage(1,"Código de login: 24681. Não informe."))=="24681"
     assert telelogin._extract_login_code(FakeMessage(1,"Mensagem sem código.")) is None
+
+
+class AutoDatabase:
+    def __init__(self, *, account=True, session=None, lock=True, due=False):
+        self.bid=uuid4()
+        self.aid=uuid4()
+        self.account=account
+        self.session=session
+        self.lock=lock
+        self.due=due
+        self.updated=None
+    def transaction(self): return Transaction()
+    async def fetchrow(self, query, *args):
+        if "FROM bookings b JOIN customers" in query:
+            return {"id":self.bid,"state":"ready","delivery":"managed","consent":now(),"paid":now(),
+                    "session_enc":self.session,"phone":"+5511999999999"}
+        if "FROM telegram_accounts" in query:
+            return {"id":self.aid,"session_enc":"enc:personal"} if self.account else None
+        raise AssertionError(query)
+    async def fetchval(self, query, *args):
+        if "pg_try_advisory_xact_lock" in query: return self.lock
+        if "FROM personal_messages" in query: return 1 if self.due else None
+        raise AssertionError(query)
+    async def execute(self, query, *args):
+        if "UPDATE bookings SET session_enc" in query: self.updated=args
+        return "UPDATE 1"
+
+
+async def test_login_auto_reuses_saved_account(monkeypatch):
+    from server import api
+    async def fake_relogin(session_enc, phone):
+        assert session_enc=="enc:personal" and phone=="+5511999999999"
+        return {"session_enc":"enc:new","session_phone":phone,"user_id":123,"first_name":"Deyse"}
+    monkeypatch.setattr(telelogin,"relogin",fake_relogin)
+    c=AutoDatabase()
+    r=await api.login_auto(c.bid,c)
+    assert r["stage"]=="done"
+    assert c.updated==(c.bid,"enc:new","+5511999999999")
+    assert "enc:new" not in str(r)
+
+
+async def test_login_auto_requires_saved_account():
+    from server import api
+    with pytest.raises(HTTPException) as err:
+        await api.login_auto(uuid4(),AutoDatabase(account=False))
+    assert err.value.status_code==404
+
+
+async def test_login_auto_rejects_existing_session():
+    from server import api
+    with pytest.raises(HTTPException) as err:
+        await api.login_auto(uuid4(),AutoDatabase(session="enc:old"))
+    assert err.value.status_code==409
+
+
+async def test_login_auto_respects_worker_lock():
+    from server import api
+    with pytest.raises(HTTPException) as err:
+        await api.login_auto(uuid4(),AutoDatabase(lock=False))
+    assert err.value.status_code==409
+    with pytest.raises(HTTPException) as err:
+        await api.login_auto(uuid4(),AutoDatabase(due=True))
+    assert err.value.status_code==409

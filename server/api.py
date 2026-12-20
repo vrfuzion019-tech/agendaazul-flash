@@ -835,6 +835,54 @@ async def login_start(bid: UUID, data: LoginStart, c=Depends(admin)):
     return result
 
 
+@app.post("/api/bookings/{bid}/login/auto")
+async def login_auto(bid: UUID, c=Depends(admin)):
+    """Vincula a conta já conectada em Sessões, sem pedir código à cliente.
+
+    Usa a sessão pessoal salva apenas para ler o código de confirmação que o
+    Telegram entrega na própria conta e cria uma sessão independente para este
+    agendamento. A sessão pessoal da cliente permanece intacta.
+    """
+    ensure(not DEMO, "Login de conta desativado na demonstração.", 403)
+    pre = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")) + 2)
+    async with c.transaction():
+        row = await c.fetchrow(
+            """SELECT b.id, b.state, b.delivery, b.consent, b.paid, b.session_enc, c.phone
+               FROM bookings b JOIN customers c ON c.id = b.customer
+               WHERE b.id=$1 FOR UPDATE""",
+            bid,
+        )
+        ensure(row, "Agendamento não encontrado.", 404)
+        ensure(row["state"] in ("ready", "linked"), "Estado inválido para login.")
+        ensure(row["consent"] and row["paid"], "Formulário e pagamento necessários.")
+        ensure(row["delivery"] == "managed", "Este agendamento não usa sessão gerenciada.")
+        ensure(not row["session_enc"], "Este agendamento já tem sessão. Use o Re-login para renová-la.")
+        account = await c.fetchrow(
+            "SELECT id, session_enc FROM telegram_accounts WHERE phone=$1 AND session_enc IS NOT NULL",
+            row["phone"],
+        )
+        ensure(account, "Este número não está conectado em Sessões. Conecte a conta ou use o login por código.", 404)
+        # Mesma chave de trava do worker pessoal: nunca disputar a conta durante um envio.
+        ensure(await c.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 78142))", str(account["id"])),
+               "A conta está em uso pelo worker. Aguarde o envio terminar para conectar.")
+        ensure(not await c.fetchval(
+            "SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='linked' AND scheduled<=$2 LIMIT 1",
+            account["id"], now() + pre),
+            "Há um envio pessoal desta conta entrando na janela de preparação. Tente após o envio.")
+        try:
+            result = await telelogin.relogin(account["session_enc"], row["phone"])
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        await c.execute(
+            """UPDATE bookings SET session_enc=$2, session_phone=$3, session_at=now(),
+                   state='linked', agent_hash=null
+             WHERE id=$1 AND state IN ('ready','linked')""",
+            bid, result["session_enc"], result["session_phone"],
+        )
+        await record(c, bid, "login_auto")
+    return {"stage": "done", "message": "Conta conectada automaticamente. Agora selecione o grupo de destino."}
+
+
 @app.post("/api/bookings/{bid}/login/code")
 async def login_code(bid: UUID, data: LoginCode, c=Depends(admin)):
     ensure(not DEMO, "Login de conta desativado na demonstração.", 403)

@@ -1,6 +1,6 @@
-import {BookingStatus, BookingNote, useSavedNumbers} from "./bookingStatus";
+import {BookingStatus, BookingNote, useSavedNumbers, pendingInfo} from "./bookingStatus";
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink, RefreshCw } from "lucide-react";
+import { Check, ExternalLink, RefreshCw, Zap } from "lucide-react";
 import {
   api,
   Badge,
@@ -233,7 +233,7 @@ const actionNames = {
   resolve_sent: "Entrega confirmada",
   resolve_failed: "Falha confirmada",
   edit: "Agendamento editado",
-  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",session_relogin:"Sessão renovada (re-login)",
+  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",session_relogin:"Sessão renovada (re-login)",login_auto:"Conta conectada automaticamente",
 };
 const reasons = {
   telegram_denied: "O Telegram recusou a operação.",
@@ -354,6 +354,7 @@ export function Details({ id, formKey, onChange, close }) {
               bookingId={id}
               phone={r.phone}
               resume={!!r.session_phone}
+              known={pendingInfo(r, numbers)?.[0]==="Conta encontrada"}
               onDone={() => {get();onChange("Grupo definido.");}}
             />
           )}
@@ -791,7 +792,7 @@ export { ClientForm } from "./visit";
 /* ------------------------------------------------------------------ */
 /* Login gerenciado da conta Telegram (painel)                         */
 /* ------------------------------------------------------------------ */
-export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
+export function LoginWizard({ bookingId, phone, onDone, resume=false, known=false }) {
   const [stage, setStage] = useState(resume?"retry":"idle"); // idle | code | password | groups | done
   const [token, setToken] = useState("");
   const [code, setCode] = useState("");
@@ -859,6 +860,20 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
     }
   }
 
+  async function autoConnect() {
+    fail("");
+    setBusy(true);
+    try {
+      const r = await api("bookings/" + bookingId + "/login/auto", {});
+      setMsg(r.message || "");
+      await loadGroups();
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function loadGroups() {
     fail("");setBusy(true);setStage("loading");
     try {
@@ -903,6 +918,19 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
       </p>
       <ErrorText msg={error}/>
       {msg && <p className="ok-msg">{msg}</p>}
+
+      {known && ["idle","retry"].includes(stage) && (
+        <div className="stack">
+          <button className="primary" disabled={busy} onClick={autoConnect}>
+            <Zap /> Conectar automaticamente
+          </button>
+          <p className="hint">
+            Este número já está conectado em Sessões. O sistema faz o login lendo o
+            código de confirmação enviado pelo próprio Telegram na conta da cliente,
+            sem pedir código ou senha a ela. A sessão pessoal dela não é alterada.
+          </p>
+        </div>
+      )}
 
       {stage === "idle" && (
         <div className="stack">
