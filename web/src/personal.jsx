@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Smartphone, Plus, RefreshCw, Send, Trash2, Users, Zap, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { api, Badge, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
+import { api, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
 
 export function AddSession({ done, close }) {
   const [stage, setStage] = useState("phone");
@@ -110,7 +110,7 @@ export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
     </div> : <div className="personal-accounts">
       {accounts.map(a=><div className="personal-account" key={a.id}>
         <span className="personal-icon"><Smartphone/></span>
-        <div className="personal-account-name"><b>{a.name||"Conta Telegram"}</b><small>{a.phone}</small><small>{a.pending} mensagem(ns) pendente(s)</small></div>
+        <div className="personal-account-name"><b>{a.name||"Conta Telegram"}</b><small>{a.phone}</small></div>
         <span className="personal-saved">Sessão salva</span>
         <div className="personal-account-actions">
           <button className="primary" disabled={!!busy} onClick={()=>onProgram(a)}><Send/> Programar mensagem</button>
@@ -187,7 +187,20 @@ export function ProgramMessage({account, done, close}) {
   </form>;
 }
 
-export function PersonalMessages({version,onChange}) {
+function mergeSchedules(bookings, messages, {day,end,q,status,now}) {
+  const term=q.trim().toLowerCase();
+  const manual=messages.filter(r=>{
+    const date=dateKey(r.scheduled);
+    return date>=day && date<=end &&
+      (status && status!=="programadas" ? r.state===status :
+        ["linked","sending"].includes(r.state) && Date.parse(r.scheduled)>=Date.parse(now)) &&
+      [r.name,r.phone,r.group_name,r.body].some(value=>String(value||"").toLowerCase().includes(term));
+  });
+  return [...bookings.map(row=>({row,booking:true})),...manual.map(row=>({row,booking:false}))]
+    .sort((a,b)=>Date.parse(a.row.scheduled)-Date.parse(b.row.scheduled));
+}
+
+export function ScheduledMessages({version,onChange,bookings,open,day,end,q,status,offset,skip,now,children}) {
   const [rows,setRows]=useState(null);
   const [err,fail]=useState("");
   const [busy,setBusy]=useState("");
@@ -198,7 +211,7 @@ export function PersonalMessages({version,onChange}) {
       if(inFlight)return;
       inFlight=true;
       try {
-        const [messages, health]=await Promise.all([api("personal-messages"),api("delivery-worker")]);
+        const [messages, health]=await Promise.all([api("personal-messages?scheduled_only=true"),api("delivery-worker")]);
         if(active){setRows(messages);setWorker(health);fail("");}
       } catch(e){if(active)fail(e.message);}
       finally{inFlight=false;}
@@ -212,8 +225,10 @@ export function PersonalMessages({version,onChange}) {
     try{await api("personal-messages/"+r.id+"/cancel",{});onChange("Mensagem cancelada.");}
     catch(e){fail(e.message);}finally{setBusy("");}
   }
+  const all=mergeSchedules(bookings||[],rows||[],{day,end,q,status,now});
+  const visible=all.slice(offset*50,offset*50+50);
   return <section className="card personal-panel">
-    <div className="sectionhead"><div><h2>Mensagens das minhas contas</h2><p className="hint">Envios pessoais, sem vínculo com clientes ou pagamentos.</p></div></div>
+    <div className="sectionhead"><h2>Disparos programados</h2></div>
     <div className={"delivery-health "+(worker?.online?"delivery-online":"delivery-offline")}>
       <div className="delivery-health-icon">{worker?.online?<CheckCircle2 size={22}/>:<AlertTriangle size={22}/>}</div>
       <div><b>{worker===null?"Verificando worker…":worker.online?"FLASH · Worker online":worker.status==="error"?"Worker com erro":"Worker sem confirmação"}</b>
@@ -222,7 +237,16 @@ export function PersonalMessages({version,onChange}) {
       </div>
     </div>
     <ErrorText msg={err}/>
-    {rows===null?<p className="hint">Carregando mensagens…</p>:!rows.length?<p className="hint">Nenhuma mensagem pessoal programada.</p>:<div className="personal-accounts">{rows.map(r=><article key={r.id} className="personal-message">
+    {children}
+    {(rows===null&&!err)||!bookings?<p className="hint">Carregando mensagens…</p>:!visible.length?<p className="hint">{err?"Não foi possível carregar todos os disparos.":"Nenhum disparo programado nesta página."}</p>:<div className="personal-accounts">{visible.map(({row:r,booking})=>booking?(
+      <article key={"booking-"+r.id} className="personal-message">
+        <div className="personal-message-top"><b><Users size={16}/> {r.group_name||"A definir"}</b>
+          <Badge state={r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending":r.delivery==="manual"&&r.state==="ready"?"manual":r.state}/>
+        </div>
+        <small>{r.name} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]||"Aguardando dados"}</small>
+        <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>
+      </article>
+    ):<article key={"manual-"+r.id} className="personal-message">
       <div className="personal-message-top"><b><Users size={16}/> {r.group_name}</b>{r.state==="linked"&&r.prepared_at&&worker?.online&&r.prepared_worker===worker.worker_id?<span className="delivery-ready"><Zap size={13}/> Preparado</span>:<Badge state={r.state}/>}</div>
       <small>{r.name||r.phone} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]}</small>
       <p className="wrap">{r.body}</p>
@@ -235,5 +259,6 @@ export function PersonalMessages({version,onChange}) {
       </div>}
       {r.state==="linked"&&<button className="secondary" disabled={!!busy} onClick={()=>cancel(r)}>Cancelar envio</button>}
     </article>)}</div>}
+    <Pager n={all.length>(offset+1)*50?50:0} page={offset} setPage={skip}/>
   </section>;
 }

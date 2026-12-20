@@ -214,16 +214,17 @@ async def delivery_worker(c=Depends(admin)):
 
 
 @app.get("/api/personal-messages")
-async def messages(c=Depends(admin)):
+async def messages(c=Depends(admin), scheduled_only: bool = False):
     await delivery.expire_personal(c)
     rows = await c.fetch(
         """SELECT p.id, p.account_id,p.scheduled,p.group_name,p.body,p.mode,p.state,p.reason,p.finished,
                   p.prepared_at,p.prepared_worker,p.triggered_at,p.attempted_at,p.confirmed_at,
                   p.dispatch_ms,p.telegram_ms,a.name,a.phone
            FROM personal_messages p JOIN telegram_accounts a ON a.id=p.account_id
+           WHERE NOT $1::boolean OR p.state IN ('linked','sending')
            ORDER BY (p.state IN ('linked','sending')) DESC,
                     CASE WHEN p.state IN ('linked','sending') THEN p.scheduled END ASC,
-                    p.scheduled DESC LIMIT 100"""
+                    p.scheduled DESC, p.id LIMIT (CASE WHEN $1::boolean THEN NULL ELSE 100 END)""", scheduled_only
     )
     return [dict(r) for r in rows]
 

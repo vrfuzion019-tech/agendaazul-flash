@@ -89,9 +89,9 @@ export async function api(route, payload) {
 export function Logo() {
   return (
     <div className="logo">
-      <img className="wordmark" src="/msgflow/MsgFlow-logo-preto.webp" alt="MsgFlow" />
-      <img className="inverse" src="/msgflow/logo.svg" alt="MsgFlow" />
-      <img className="symbol" src="/msgflow/MsgFlow-simbolo-branco.webp" alt="MsgFlow" />
+      <img className="wordmark" src="/magnata/logo.png" alt="Magnata Telegramas" />
+      <img className="inverse" src="/magnata/logo.png" alt="Magnata Telegramas" />
+      <img className="symbol" src="/magnata/simbolo.png" alt="Magnata Telegramas" />
     </div>
   );
 }

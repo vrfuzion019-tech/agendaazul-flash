@@ -105,7 +105,7 @@ export function PublicIntake(){
     finally{refreshing.current=false;if(live.current)setLoading(false);}
   }
   useEffect(()=>{
-    live.current=true;document.title="Solicitar agendamento • MsgFlow";
+    live.current=true;document.title="Solicitar agendamento • Magnata Telegramas";
     newChallenge();
     const updateClock=()=>setClock(Date.now());
     const timer=setInterval(updateClock,30000);
@@ -240,7 +240,7 @@ export function PublicIntake(){
       </section>
     </form>
     </>}
-    <footer className="intake-footer">MsgFlow · Atendimento de agendamentos</footer>
+    <footer className="intake-footer">Magnata Telegramas · Atendimento de agendamentos</footer>
   </main>;
 }
 

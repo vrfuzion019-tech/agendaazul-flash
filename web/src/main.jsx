@@ -54,7 +54,7 @@ import {
 } from "./common";
 import { ClientForm, Details, Login, New } from "./forms";
 import { PublicIntake, IntakeRequests } from "./intake";
-import { AddSession, AccountSessions, ProgramMessage, PersonalMessages } from "./personal";
+import { AddSession, AccountSessions, ProgramMessage, ScheduledMessages } from "./personal";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
 import "./msgflow.css";
@@ -247,10 +247,10 @@ function Next({ row, open, serverNow }) {
   );
 }
 const cases = [
-  ["online", "Online", "#161616"],
-  ["configured","Configuradas","#565656"],
-  ["pending", "Pendentes", "#848484"],
-  ["offline", "Offline", "#d3d3d3"],
+  ["online", "Online", "#ab77ff"],
+  ["configured","Configuradas","#6de1ce"],
+  ["pending", "Pendentes", "#ffcf83"],
+  ["offline", "Offline", "#9189a4"],
 ];
 function Sessions({ data, jump }) {
   const total = Object.values(data.counts).reduce((a, b) => a + b, 0);
@@ -271,7 +271,7 @@ function Sessions({ data, jump }) {
                 cx="60"
                 cy="60"
                 r="51"
-                stroke="#ededed"
+                stroke="#302939"
                 strokeWidth="12"
                 fill="none"
               />
@@ -605,13 +605,25 @@ function Dashboard() {
               : page === 2 && !status
                 ? "programadas"
                 : status,
-          offset: offset * 50,
+          offset: page === 2 ? 0 : offset * 50,
         });
         const [result, list] = await Promise.all([
           api("panel?" + parameters),
           page === 3 ? api("customers?" + parameters) : Promise.resolve([]),
         ]);
         if (active) {
+          if (page === 2) {
+            // Obter o prefixo necessário antes de mesclar e paginar as duas fontes.
+            const bookings = [...result.rows];
+            while (active && bookings.length && bookings.length % 50 === 0 && bookings.length <= (offset + 1) * 50) {
+              parameters.set("offset", bookings.length);
+              const more = await api("panel?" + parameters);
+              bookings.push(...more.rows);
+              if (more.rows.length < 50) break;
+            }
+            if (!active) return;
+            result.scheduledRows = bookings;
+          }
           load(result);
           people(list);
           fail("");
@@ -884,7 +896,6 @@ function Dashboard() {
           )}
           {page === 4 && <AccountSessions version={version} demo={data.demo}
               onAdd={()=>dialog({type:"telegram"})} onProgram={account=>dialog({type:"personalProgram",account})} onChange={changed}/>}
-          {(page === 2 || page === 4) && <PersonalMessages version={version} onChange={changed}/>}
           {home ? (
             <div className="overview">
               <section className="card agenda">
@@ -916,10 +927,26 @@ function Dashboard() {
             <Rules />
           ) : page === 7 ? (
             <IntakeRequests demo={data.demo} version={version} onChange={changed} openBooking={id=>dialog({type:"details",id})}/>
+          ) : page === 2 ? (
+            <ScheduledMessages bookings={data.scheduledRows} version={version} onChange={changed}
+              {...{open, day, end, q, status, offset, skip}} now={data.now}>
+              <Filters
+                {...{
+                  page,
+                  start: day,
+                  end,
+                  setStart: setDay,
+                  setEnd,
+                  q,
+                  setQ,
+                  status,
+                  setStatus,
+                }}
+              />
+            </ScheduledMessages>
           ) : (
             <section className="card results">
               {page===4 && <div className="sectionhead"><h2>Sessões de agendamentos de clientes</h2></div>}
-              {page===2 && <div className="sectionhead"><h2>Agendamentos de clientes</h2></div>}
               <Filters
                 {...{
                   page,
@@ -1058,7 +1085,7 @@ function Dashboard() {
 }
 window.addEventListener("hashchange", () => location.reload());
 const match = location.hash.match(/^#cadastro\/(.+)$/);
-if(match) document.title="Cadastro da visita • MsgFlow";
+if(match) document.title="Cadastro da visita • Magnata Telegramas";
 createRoot(document.querySelector("#root")).render(
   location.pathname.replace(/\/+$/,"")==="/solicitar" || location.hash==="#solicitar"
     ? <PublicIntake /> : match ? <ClientForm token={match[1]} /> : <Dashboard />,
