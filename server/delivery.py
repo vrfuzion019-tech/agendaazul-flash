@@ -1,7 +1,7 @@
 """Shared delivery diagnostics and expiry. No Telegram credentials leave this layer."""
 from .domain import GRACE, WINDOW
 
-BUILD = "flash-2"
+BUILD = "flash-3"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 

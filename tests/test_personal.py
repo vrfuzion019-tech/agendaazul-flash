@@ -224,3 +224,17 @@ async def test_login_auto_respects_worker_lock():
     with pytest.raises(HTTPException) as err:
         await api.login_auto(uuid4(),AutoDatabase(due=True))
     assert err.value.status_code==409
+
+
+async def test_wait_clock_fires_on_time_with_sub_ms_spin():
+    from server import agent
+    when=now()+timedelta(milliseconds=120)
+    await agent.wait_clock(when)
+    overshoot=(now()-when).total_seconds()
+    # Nunca antes do horário; o giro cooperativo mira <1 ms (folga para CI ruidoso).
+    assert 0<=overshoot<0.05
+
+
+async def test_wait_clock_returns_immediately_for_past_target():
+    from server import agent
+    await agent.wait_clock(now()-timedelta(seconds=1))

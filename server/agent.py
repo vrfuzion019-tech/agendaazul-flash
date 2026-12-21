@@ -38,9 +38,12 @@ PERSONAL_MAX = min(MAX_CONCURRENT, 4)
 async def get_pool() -> asyncpg.Pool:
     return await asyncpg.create_pool(
         os.environ["DATABASE_URL"],
-        min_size=1,
+        min_size=4,
         max_size=8,
         command_timeout=20,
+        # Conexões ociosas nunca são fechadas: o claim no instante do gatilho
+        # sempre encontra conexão pronta, sem handshake TCP/TLS no caminho crítico.
+        max_inactive_connection_lifetime=0,
         server_settings={"timezone": "UTC"},
     )
 
@@ -160,12 +163,19 @@ def _message_has_media(message) -> bool:
 
 
 async def wait_clock(when: datetime) -> None:
-    """Wait against the event loop's monotonic timer; recheck wall time for drift."""
+    """Wait against the event loop's monotonic timer; recheck wall time for drift.
+
+    Nos últimos 50 ms um giro cooperativo (sleep(0)) substitui o timer do SO,
+    derrubando o atraso típico de 1-15 ms para menos de 1 ms sem bloquear o loop.
+    """
     while True:
         remaining = (when - now()).total_seconds()
         if remaining <= 0:
             return
-        await asyncio.sleep(min(remaining, 30))
+        if remaining > 0.05:
+            await asyncio.sleep(remaining - 0.05)
+        else:
+            await asyncio.sleep(0)
 
 
 async def default_rights(client, target):
@@ -627,7 +637,11 @@ async def worker() -> None:
 def main() -> None:
     os.umask(0o077)
     try:
-        asyncio.run(worker())
+        try:
+            import uvloop
+            asyncio.run(worker(), loop_factory=uvloop.new_event_loop)
+        except ImportError:
+            asyncio.run(worker())
     except Exception as e:
         sys.exit(f"Falha no worker: {error_code(e)}. Verifique DATABASE_URL, TG_API_ID, TG_API_HASH e SESSION_KEY.")
 
