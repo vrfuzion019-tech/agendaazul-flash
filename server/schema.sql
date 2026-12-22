@@ -262,3 +262,11 @@ ON CONFLICT(phone) DO NOTHING;
 UPDATE personal_messages p SET customer=c.id
 FROM telegram_accounts a JOIN customers c ON c.phone=a.phone
 WHERE p.account_id=a.id AND p.customer IS NULL;
+
+-- Marcadores da fila. Nunca alteram posição e reembolso confirmados.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS queue_anchor bigint;
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS queue_anchor bigint;
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS sent_message_id bigint;
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS detected_position int CHECK (detected_position > 0);
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_checked_at timestamptz;
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_attempts int NOT NULL DEFAULT 0;

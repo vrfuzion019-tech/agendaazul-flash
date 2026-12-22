@@ -1,4 +1,4 @@
-import {BookingStatus, BookingNote, useSavedNumbers, SessionCheck, GroupDetails} from "./bookingStatus";
+import {QueuePosition, BookingStatus, BookingNote, useSavedNumbers, SessionCheck, GroupDetails} from "./bookingStatus";
 import React, { useEffect, useState } from "react";
 import { Check, ExternalLink, RefreshCw } from "lucide-react";
 import {
@@ -265,7 +265,7 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
     return api("bookings/" + id)
       .then((b) => {
         set(b);
-        position(b.position || (b.detected_position ? String(b.detected_position) : ""));
+        position(b.position || "");
         setEditBody(b.body || "");
         setEditGroup(b.group_name || "");
         setEditMode(b.mode || "clock");
@@ -343,19 +343,6 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
       saving(false);
     }
   }
-  async function recheckPosition() {
-    saving(true);
-    fail("");
-    try {
-      const result = await api("bookings/" + id + "/position/recheck", {});
-      await get();
-      onChange("Posição reconferida: " + result.position + ". Confira no grupo antes de salvar.");
-    } catch (e) {
-      fail(e.message);
-    } finally {
-      saving(false);
-    }
-  }
   if (!r) return <p>{error || "Carregando…"}</p>;
   const link = key
     ? location.origin + location.pathname + "#cadastro/" + key
@@ -378,6 +365,7 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
         <BookingStatus row={r} numbers={numbers}/>
       </div>
       <BookingNote row={r} numbers={numbers}/>
+      <QueuePosition row={r} />
       <SessionCheck row={r}/>
       
       {(r.delivery === "managed" || !r.delivery) && r.consent && r.paid && ["ready", "linked"].includes(r.state) && (
@@ -511,11 +499,11 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
       </div>
       {(r.prepared_at||r.triggered_at||r.attempted_at||r.confirmed_at)&&(
         <div className="delivery-trace">
-          {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Tentativa"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=>(
+          {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Início do envio"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=>(
             <div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>
           ))}
-          {r.mode==="clock"&&r.attempted_at&&<div><span>Horário → tentativa</span><b>{Math.max(0,new Date(r.attempted_at)-new Date(r.scheduled))} ms</b></div>}
-          {r.dispatch_ms!=null&&<div><span>Gatilho → tentativa local</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
+          {r.mode==="clock"&&r.attempted_at&&<div><span>Horário → início do envio</span><b>{Math.max(0,new Date(r.attempted_at)-new Date(r.scheduled))} ms</b></div>}
+          {r.dispatch_ms!=null&&<div><span>Gatilho → início do envio</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
           {r.telegram_ms!=null&&<div><span>Resposta do Telegram</span><b>{r.telegram_ms.toFixed(2)} ms</b></div>}
         </div>
       )}
@@ -699,18 +687,6 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
                 Use a ordem das mensagens no grupo. Desconsidere o caderno da
                 guia.
               </small>
-              {r.detected_position && !r.position && (
-                <small className="quote">
-                  Posição detectada automaticamente: <b>{r.detected_position}</b>
-                  {r.position_checked_at ? " · " + fmt(r.position_checked_at,{hour:"2-digit",minute:"2-digit"}) : ""}.
-                  Contada 1 minuto após o envio, entre todas as mensagens do grupo a partir do gatilho. Confira no grupo antes de salvar.
-                </small>
-              )}
-              {r.sent_message_id && r.has_session && (
-                <button type="button" className="ghost" disabled={busy} onClick={recheckPosition}>
-                  <RefreshCw /> Reconferir posição
-                </button>
-              )}
               {pos > 0 && (
                 <div className="line">
                   <b>Devolução calculada</b>

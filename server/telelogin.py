@@ -43,7 +43,7 @@ def decrypt_session(token: str) -> str:
         raise ValueError("Sessão inválida ou chave incorreta.") from e
 
 
-def telegram_client(session: str = "") -> TelegramClient:
+def telegram_client(session: str = "", *, request_retries: int = 1) -> TelegramClient:
     api_id = int(os.environ["TG_API_ID"])
     api_hash = os.environ["TG_API_HASH"]
     if api_id <= 0 or len(bytes.fromhex(api_hash)) != 16:
@@ -57,7 +57,7 @@ def telegram_client(session: str = "") -> TelegramClient:
         app_version="3.0",
         lang_code="pt",
         system_lang_code="pt-BR",
-        request_retries=1,
+        request_retries=request_retries,
         connection_retries=2,
         flood_sleep_threshold=0,
         raise_last_call_error=True,

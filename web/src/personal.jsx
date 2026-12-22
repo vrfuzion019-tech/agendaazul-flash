@@ -1,4 +1,4 @@
-import {BookingStatus, BookingNote, GroupDetails, destinationLabel, SessionCheck, useSavedNumbers} from "./bookingStatus";
+import {QueuePosition, BookingStatus, BookingNote, GroupDetails, destinationLabel, SessionCheck, useSavedNumbers} from "./bookingStatus";
 import React, { useEffect, useState, useRef } from "react";
 import { Smartphone, Plus, RefreshCw, Send, Trash2, Users, Zap, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, Person, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
@@ -302,6 +302,7 @@ export function SavedDetails({id, onChange, close}) {
   return <div className="flow">
     <div className="line identity"><Person row={r}/><BookingStatus row={r}/></div>
     <SessionCheck row={r}/>
+    <QueuePosition row={r}/>
     <div className="summary">
       <div className="line"><span>Visita</span><b>{full(r.scheduled)} às {time(r.scheduled)} · Brasília</b></div>
       <GroupDetails row={r}/>
@@ -313,9 +314,9 @@ export function SavedDetails({id, onChange, close}) {
     </div>
       {r.reason && <small>Resultado: {({session:"Sessão inválida",session_config:"Não foi possível abrir a sessão. Confira as credenciais e a SESSION_KEY do worker.",permission:"Grupo indisponível",late:"Horário expirado",not_processed:"O prazo terminou sem preparação confirmada pelo worker. Confira o deploy e os logs.",no_trigger:"Gatilho não recebido no prazo",network:"Falha ou confirmação de rede pendente",telegram_denied:"Envio recusado pelo Telegram",flood_wait:"Limite do Telegram"})[r.reason]||r.reason}</small>}
       {(r.prepared_at||r.triggered_at||r.attempted_at||r.confirmed_at)&&<div className="delivery-trace">
-        {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Tentativa"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=><div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>)}
-        {r.mode==="clock"&&r.attempted_at&&<div><span>Horário → tentativa</span><b>{Math.max(0,new Date(r.attempted_at)-new Date(r.scheduled))} ms</b></div>}
-        {r.dispatch_ms!=null&&<div><span>Gatilho → tentativa local</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
+        {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Início do envio"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=><div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>)}
+        {r.mode==="clock"&&r.attempted_at&&<div><span>Horário → início do envio</span><b>{Math.max(0,new Date(r.attempted_at)-new Date(r.scheduled))} ms</b></div>}
+        {r.dispatch_ms!=null&&<div><span>Gatilho → início do envio</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
         {r.telegram_ms!=null&&<div><span>Resposta do Telegram</span><b>{r.telegram_ms.toFixed(2)} ms</b></div>}
       </div>}
     <ErrorText msg={error}/>

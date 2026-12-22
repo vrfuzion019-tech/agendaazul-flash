@@ -409,6 +409,7 @@ function Table({ page, rows, open, period }) {
                 </span>
                 <span className="state">
                   <Badge state={status} />
+                  {r.state==="sent" && (r.position || r.detected_position) ? <small>{r.position ? "" : "≈ "}{r.position || r.detected_position}ª</small> : null}
                 </span>
               </>
             )}

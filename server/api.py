@@ -306,9 +306,9 @@ SAVED_JOIN = """ FROM personal_messages p JOIN telegram_accounts a ON a.id=p.acc
  JOIN customers c ON c.id=p.customer
  LEFT JOIN session_checks h ON h.job=p.id AND h.revision=a.xmin::text """
 SAVED_TIMES = """,p.prepared_at,p.prepared_worker,p.triggered_at,p.attempted_at,p.confirmed_at,
- p.dispatch_ms,p.telegram_ms"""
+ p.dispatch_ms,p.telegram_ms,p.detected_position,p.position_checked_at,p.sent_message_id,p.position_attempts,p.queue_anchor"""
 BOOKING_TIMES = """,bp.prepared_at,bp.prepared_worker,
- bp.triggered_at,bp.attempted_at,bp.confirmed_at,bp.dispatch_ms,bp.telegram_ms"""
+ bp.triggered_at,bp.attempted_at,bp.confirmed_at,bp.dispatch_ms,bp.telegram_ms,b.detected_position,b.position_checked_at,b.sent_message_id,b.position_attempts,b.queue_anchor"""
 SERVICES = """ (SELECT scheduled,state,price,paid,refund,returned FROM bookings
  UNION ALL SELECT scheduled,state,NULL,NULL,NULL,NULL FROM personal_messages) AS services """
 
@@ -467,7 +467,6 @@ async def get_booking(bid: UUID, c=Depends(admin)):
         + FIELDS
         + BOOKING_TIMES
         + ",b.body,b.consent,b.claimed,b.visitor_name,b.whatsapp,b.unit_name"
-        + ",b.detected_position,b.position_checked_at,b.sent_message_id"
         + ADMIN_JOIN
         + "where b.id=$1",
         bid,
@@ -1043,29 +1042,26 @@ async def revoke_session(bid: UUID, c=Depends(admin)):
     return {"ok": True, "state": row["state"]}
 
 
+@app.post("/api/personal-messages/{bid}/position/recheck")
+async def saved_recheck(bid: UUID, c=Depends(admin)):
+    return await check_queue(bid, c, True)
+
+
 @app.post("/api/bookings/{bid}/position/recheck")
 async def recheck_position_route(bid: UUID, c=Depends(admin)):
-    """Reconfere a posição da mensagem enviada usando a sessão retida (manual)."""
-    row = await c.fetchrow(
-        "SELECT state, sent_message_id, session_enc, chat_id FROM bookings WHERE id=$1", bid
-    )
-    ensure(row, "Agendamento não encontrado.", 404)
-    ensure(row["state"] == "sent", "A posição só pode ser conferida após o envio.")
-    ensure(row["sent_message_id"] is not None, "O envio ainda não registrou o ID da mensagem.")
-    ensure(
-        row["session_enc"] is not None and row["chat_id"] is not None,
-        "Sessão indisponível para reconferir. Vincule a conta novamente.",
-    )
+    return await check_queue(bid, c, False)
+
+
+async def check_queue(bid, c, saved):
     from .agent import recheck_position
-
     try:
-        position = await recheck_position(app.state.db, bid)
+        value = await recheck_position(app.state.db, bid, saved)
     except Exception:
-        raise HTTPException(409, "Não foi possível reconferir a posição agora. Tente novamente em instantes.")
-    ensure(position is not None, "Não foi possível contar as mensagens do grupo.")
-    await record(c, bid, "position_rechecked")
-    return {"ok": True, "position": position}
-
+        raise HTTPException(409, "Não foi possível conferir a fila agora.")
+    ensure(value and value > 0, "Sem confirmação. Confira o histórico, a sessão e os envios próximos.")
+    if not saved:
+        await record(c, bid, "position_rechecked")
+    return {"ok": True, "position": value}
 
 
 from . import personal  # noqa: F401 - registra rotas de sessões pessoais

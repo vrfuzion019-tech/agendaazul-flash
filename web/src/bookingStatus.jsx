@@ -45,6 +45,7 @@ export function pendingInfo(r, numbers) {
 }
 
 export function BookingStatus({row, numbers}) {
+  if(row.state==="sent" && (row.position || row.detected_position)) return <span className="badge green">Enviada · {row.position ? "" : "≈ "}{row.position || row.detected_position}ª</span>;
   const info=pendingInfo(row,numbers);
   if(info) return <span className="badge orange"><i/>{info[0]}</span>;
   return <Badge state={row.delivery==="managed" && row.state==="linked" && !row.chat_id ? "pending" :
@@ -84,4 +85,49 @@ export function GroupDetails({row:r}) {
       <b>{r.requested_group || r.group_name || "Não informado"}</b>
     </div>}
   </>;
+}
+
+export function QueuePosition({row}) {
+  const [data,set]=useState(row);
+  const [busy,save]=useState(false);
+  const [error,fail]=useState("");
+  const path=(row.delivery==="saved"?"personal-messages/":"bookings/")+row.id;
+  const eligible=row.state==="sent" && ["saved","managed"].includes(row.delivery);
+  useEffect(()=>{
+    if(!eligible || !row.sent_message_id || data.detected_position || busy) return;
+    let active=true, timer;
+    async function refresh(){
+      try {
+        const next=await api(path);
+        if(active){set(next);fail("");}
+      } catch { if(active) fail("Não foi possível atualizar a posição."); }
+      if(active && Date.now()-Date.parse(row.finished)<7200000)
+        timer=setTimeout(refresh,10000);
+    }
+    timer=setTimeout(refresh,5000);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[eligible,path,row.sent_message_id,data.detected_position,busy,row.finished]);
+  if(!eligible) return null;
+  async function recheck(){
+    save(true);fail("");
+    try{
+      const result=await api(path+"/position/recheck",{});
+      set({...data,detected_position:result.position});
+    }catch(e){fail(e.message);}finally{save(false);}
+  }
+  return <div className="summary" aria-live="polite">
+    <b>{data.detected_position ? "Posição estimada no grupo · "+data.detected_position+"ª" :
+      !data.sent_message_id ? "Sem ID da mensagem · confira no grupo" :
+      data.position_attempts || Date.now()-Date.parse(row.finished)>120000 ?
+      "Posição inconclusiva · confira no grupo" : "Conferindo a fila…"}</b>
+    {data.detected_position && <p className="hint">Ordem das mensagens visíveis {data.queue_anchor ?
+      data.mode==="ok"?"após o OK":"após o registro do grupo fechado, a partir do horário" :
+      "a partir do horário agendado, sem marcador de abertura"}. Exclusões e conversas podem alterar a contagem. Confira antes de registrar a garantia.</p>}
+    {row.position && <p>Posição registrada · {row.position}ª</p>}
+    {data.sent_message_id && data.has_session &&
+      <button type="button" className="secondary" disabled={busy} onClick={recheck}>
+        {busy?"Conferindo…":"Reconferir posição"}
+      </button>}
+    {error && <small role="alert">{error}</small>}
+  </div>;
 }

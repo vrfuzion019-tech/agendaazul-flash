@@ -2,7 +2,7 @@
 
 from .domain import GRACE, WINDOW
 
-BUILD = "magnata-4.4"
+BUILD = "magnata-4.5"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 

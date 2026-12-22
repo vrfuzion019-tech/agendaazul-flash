@@ -5,7 +5,7 @@ Roda continuamente (Background Worker no Render ou serviço Docker).
 - Pré-conecta alguns minutos antes do horário.
 - Aguarda o gatilho (clock / ok / closed).
 - Envia a mensagem uma única vez.
-- Apaga sessões temporárias de clientes após conclusão; mantém as pessoais.
+- A sessão fica salva até revogação.
 """
 
 from __future__ import annotations
@@ -27,20 +27,25 @@ from telethon import TelegramClient, errors, events, types, utils, functions
 
 from .domain import BRT, GRACE, WINDOW, matches, now
 from . import delivery, preflight
-from .telelogin import decrypt_session, telegram_client
+from .telelogin import decrypt_session, telegram_client as make_client
+
+
+def telegram_client(raw):
+    return make_client(raw, request_retries=0)
+
 
 POLL = min(3.0, max(0.25, float(os.getenv("WORKER_POLL", "0.5"))))
 PRECONNECT = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")))
 MAX_CONCURRENT = max(1, int(os.getenv("WORKER_MAX", "40")))
 PERSONAL_MAX = min(MAX_CONCURRENT, 4)
-POSITION_DELAY = min(300.0, max(5.0, float(os.getenv("POSITION_DELAY_SECONDS", "60"))))
+POSITION_DELAY = min(300.0, max(5.0, float(os.getenv("POSITION_DELAY_SECONDS", "8"))))
 POSITION_CAP = 5000
 # A sessão fica retida após o envio, então a posição pode ser (re)conferida depois.
 # A varredura só age depois que o caminho rápido teve sua chance, e recua em falha.
 POSITION_RECOVER_MARGIN = 60
 POSITION_RETRY_SECONDS = 60
 POSITION_MAX_ATTEMPTS = 6
-POSITION_SWEEP_SECONDS = 30
+POSITION_SWEEP_SECONDS = 10
 POSITION_BATCH = 5
 
 
@@ -82,14 +87,14 @@ async def report(
             # O ID da mensagem é gravado já no envio para a posição poder ser recuperada.
             row = await c.fetchrow(
                 """UPDATE bookings SET state=$2, reason=$3, finished=now(), agent_hash=null,
-                   sent_message_id=coalesce($5::bigint, sent_message_id)
+                   sent_message_id=coalesce($5::bigint, sent_message_id),queue_anchor=$6
                  WHERE id=$1 AND (($4::text IS NULL AND state IN ('linked','sending')) OR (state='linked' AND xmin::text=$4))
                  RETURNING id""",
                 bid,
                 outcome,
                 reason,
                 revision,
-                m.get("message_id"),
+                m.get("message_id"), m.get("anchor"),
             )
             if row:
                 # Trace lives off the bookings row (xmin guard) and is written after
@@ -224,6 +229,14 @@ async def default_rights(client, target):
     raise ValueError("Grupo indisponível.")
 
 
+_waiting = {}
+
+
+def _consume_task(task):
+    if not task.cancelled():
+        task.exception()
+
+
 async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -> None:
     """Aguarda o gatilho da modalidade configurada.
 
@@ -241,6 +254,7 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
         await wait_clock(when)
         return
     if mode == "ok":
+        rule.pop("_anchor", None)
         ok = asyncio.Event()
 
         @client.on(events.NewMessage(chats=target, incoming=True))
@@ -262,58 +276,107 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
                 event.date,
                 has_media=media,
             ):
-                ok.set()
+                if not ok.is_set():
+                    rule["_anchor"] = getattr(event.message, "id", None)
+                    ok.set()
 
         if ready:
             await ready()
         await ok.wait()
         return
 
-    # closed: aguarda reabertura (não a abertura inicial para rascunhos)
+    # Só compartilha permissões públicas do mesmo grupo e horário neste worker.
     door = rule.get("_door") or Opening(when)
+    key = (rule["chat_id"], when)
+    rule.pop("_anchor", None)
+    door.signal.clear()
+    active = True
+    channel_reading = False
+
+    def observe(value, source, explicit=False):
+        if not active:
+            return
+        instant = now()
+        door.observe(value, instant, explicit)
+        if door.signal.is_set():
+            door.source = source
+            for other in _waiting.get(key, ()):
+                if other is not door and other.before is False and not other.signal.is_set():
+                    other.observe(True, instant, True)
+                    other.source = "mesmo_grupo"
 
     @client.on(events.Raw(types.UpdateChatDefaultBannedRights))
     async def on_rights(update):
-        if utils.get_peer_id(update.peer) == rule["chat_id"]:
-            door.observe(opened(update.default_banned_rights), now(), True)
+        if active and utils.get_peer_id(update.peer) == rule["chat_id"]:
+            observe(opened(update.default_banned_rights), "permissoes", True)
 
-    # Também escuta atualizações de canal (supergrupos usam Channel, não Chat)
+    async def refresh(source):
+        if door.signal.is_set():
+            return
+        version = door.version
+        rights = await default_rights(client, target)
+        if active and version == door.version:
+            observe(rights is None or opened(rights), source)
+
     @client.on(events.Raw(types.UpdateChannel))
     async def on_channel(update):
-        # Ignore unrelated channel updates. UpdateChannel alone isn't permission proof.
-        if (
-            not isinstance(target, types.InputPeerChannel)
-            or update.channel_id != target.channel_id
-        ):
+        nonlocal channel_reading
+        if (not active or channel_reading or not isinstance(target, types.InputPeerChannel)
+                or update.channel_id != target.channel_id):
             return
+        channel_reading = True
         try:
-            before = door.version
-            rights = await default_rights(client, target)
-            if before == door.version:
-                door.observe(rights is None or opened(rights), now())
+            await refresh("canal")
         except Exception:
-            pass
+            pass  # A leitura periódica continua independente.
+        finally:
+            channel_reading = False
 
-    # Register event handlers first, establish the baseline immediately, then wait.
-    before = door.version
-    rights = await default_rights(client, target)
-    if before == door.version:
-        door.observe(rights is None or opened(rights), now())
-    if ready:
-        await ready()
-    while not door.signal.is_set():
-        # Event-driven first; bounded fallback if Telegram doesn't emit an update.
-        delay = (when - now()).total_seconds()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(
-                door.signal.wait(), min(delay, 30) if delay > 0 else 5
-            )
-        if not door.signal.is_set():
-            before = door.version
-            rights = await default_rights(client, target)
-            if before == door.version:
-                door.observe(rights is None or opened(rights), now())
+    async def baseline():
+        # A última mensagem visível antes da hora é um limite inferior.
+        await asyncio.sleep(max(0, (when - now()).total_seconds() - 4))
+        if door.before is not False or now() >= when:
+            return
+        v = door.version
+        try:
+            async with asyncio.timeout(2):
+                last = await client.get_messages(target, limit=1)
+            if last and v == door.version and now() < when:
+                rule["_anchor"] = last[0].id
+        except Exception:
+            pass  # A estimativa por horário continua possível.
 
+    async def watchdog():
+        while True:
+            remaining = (when - now()).total_seconds()
+            delay = min(30, remaining) if remaining > 0 else (1 if remaining > -10 else 5)
+            await asyncio.sleep(delay)
+            await refresh("consulta")
+
+    tasks = []
+    try:
+        await refresh("inicial")
+        _waiting.setdefault(key, set()).add(door)
+        if ready:
+            await ready()
+        watcher = asyncio.create_task(watchdog())
+        tasks.extend([watcher, asyncio.create_task(baseline())])
+        while not door.signal.is_set():
+            signal_task = asyncio.create_task(door.signal.wait())
+            tasks.append(signal_task)
+            await asyncio.wait((signal_task, watcher), return_when=asyncio.FIRST_COMPLETED)
+            if watcher.done() and not door.signal.is_set():
+                await watcher
+        rule["_source"] = getattr(door, "source", "evento")
+    finally:
+        active = False
+        if key in _waiting:
+            _waiting[key].discard(door)
+            if not _waiting[key]:
+                del _waiting[key]
+        for task in tasks:
+            task.cancel()
+            task.add_done_callback(_consume_task)
 
 TRANSIENT = (OSError, errors.ServerError, errors.TimedOutError, errors.RpcCallFailError)
 
@@ -476,7 +539,10 @@ async def run_one(
             attempt_ns = time.perf_counter_ns()
             metrics["dispatch_ms"] = (attempt_ns - trigger_ns) / 1_000_000
             result = await client(request)
-            message_id = sent_message_id(result)
+            # O envio já foi aceito. Metadados incompletos não invalidam o envio.
+            with contextlib.suppress(AttributeError, ValueError, TypeError):
+                message_id = sent_message_id(result, request)
+            metrics["anchor"] = rule.get("_anchor")
             metrics["message_id"] = message_id
             metrics["telegram_ms"] = (time.perf_counter_ns() - attempt_ns) / 1_000_000
             metrics["confirmed_at"] = now()
@@ -486,7 +552,7 @@ async def run_one(
             # of the client transfers to the delayed task, which closes it afterwards.
             handed_off = bool(await position_fn(client, rule, message_id, metrics))
         print(
-            f"FLASH confirmado {bid} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
+            f"FLASH confirmado {bid} origem={rule.get('_source', rule['mode'])} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
             flush=True,
         )
     except asyncio.CancelledError:
@@ -521,69 +587,93 @@ async def run_one(
             await snapshot
 
 
-def sent_message_id(result) -> int | None:
-    """Extract the new message id from a SendMessageRequest reply (chat or channel)."""
+def sent_message_id(result, request=None) -> int | None:
     if isinstance(result, types.UpdateShortSentMessage):
         return result.id
-    for update in getattr(result, "updates", None) or []:
-        if isinstance(update, types.UpdateMessageID):
-            return update.id
-        message = getattr(update, "message", None)
-        if message is not None and getattr(message, "id", None):
-            return message.id
-    return None
+    updates = getattr(result, "updates", None) or []
+    for u in updates:
+        if isinstance(u, types.UpdateMessageID) and (
+            request is None or u.random_id == request.random_id
+        ):
+            return u.id
+    ids = set()
+    for u in updates:
+        if not isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage)):
+            continue
+        m = u.message
+        if request is None or (
+            m.out and utils.get_peer_id(m.peer_id) == utils.get_peer_id(request.peer)
+            and m.message == request.message
+        ):
+            ids.add(m.id)
+    return ids.pop() if len(ids) == 1 else None
 
 
-async def count_position(client, target, message_id, trigger_at) -> int:
-    """Ordinal da mensagem entre todas as do grupo a partir do gatilho (inclusive).
-    Descendente a partir da própria mensagem, parando na fronteira do gatilho."""
-    position = 0
-    async for message in client.iter_messages(
-        target, offset_id=message_id + 1, limit=POSITION_CAP
-    ):
-        if message.date and message.date < trigger_at:
+async def count_position(client, target, message_id, start, anchor=None):
+    """Conta mensagens visíveis, sem inferir quantidade por diferença de IDs."""
+    if anchor is not None and anchor >= message_id:
+        return None
+    boundary = start.replace(microsecond=0)
+    count = 0
+    scanned = 0
+    previous = message_id + 1
+    async for msg in client.iter_messages(target, offset_id=previous, limit=POSITION_CAP + 1):
+        scanned += 1
+        if msg.id >= previous or (not count and msg.id != message_id):
+            return None
+        previous = msg.id
+        if anchor is not None and msg.id <= anchor:
             break
-        position += 1
-    return position
+        if msg.date is None:
+            return None
+        if msg.date < boundary:
+            break
+        if isinstance(msg, (types.MessageService, types.MessageEmpty)) or getattr(msg, "action", None):
+            if msg.id == message_id:
+                return None
+            continue
+        count += 1
+        if count > POSITION_CAP:
+            return None
+    else:
+        # Telethon limita os itens retornados, incluindo eventos de serviço.
+        if previous != message_id + 1 and scanned >= POSITION_CAP + 1:
+            return None
+    return count or None
 
 
-async def record_position(pool, bid, message_id, position) -> None:
+def queue_table(saved):
+    return "personal_messages" if saved else "bookings"
+
+
+async def record_position(pool, bid, message_id, position, saved=False):
     async with pool.acquire() as c:
         await c.execute(
-            """UPDATE bookings SET sent_message_id=$2, detected_position=$3,
-               position_checked_at=now(), position_attempts=position_attempts+1
-               WHERE id=$1 AND state='sent'""",
-            bid,
-            message_id,
-            position or None,
+            f"""UPDATE {queue_table(saved)} SET
+                detected_position=coalesce($3,detected_position),
+                position_checked_at=now(), position_attempts=position_attempts+1
+                WHERE id=$1 AND state='sent' AND sent_message_id=$2""",
+            bid, message_id, position or None,
         )
 
 
-async def note_position_attempt(pool, bid) -> None:
-    """Marca uma tentativa falha para a varredura tentar de novo, sem martelar."""
+async def note_position_attempt(pool, bid, saved=False):
     async with pool.acquire() as c:
         await c.execute(
-            """UPDATE bookings SET position_checked_at=now(), position_attempts=position_attempts+1
-               WHERE id=$1 AND state='sent' AND detected_position IS NULL""",
-            bid,
+            f"""UPDATE {queue_table(saved)} SET position_checked_at=now(), position_attempts=position_attempts+1
+               WHERE id=$1 AND state='sent' AND detected_position IS NULL""", bid,
         )
 
 
-async def check_position(pool, client, rule, message_id, metrics) -> None:
-    """Caminho rápido: ~1 min após o envio, reusa a conexão viva do disparo.
-    Sugestão apenas; o admin confirma a devolução. Fora do caminho crítico."""
+async def check_position(pool, client, rule, message_id, metrics):
     bid = rule["id"]
     try:
         await asyncio.sleep(POSITION_DELAY)
-        trigger_at = metrics.get("triggered_at") or rule["scheduled"]
         async with asyncio.timeout(40):
-            position = await count_position(
-                client, resolve_target(rule), message_id, trigger_at
-            )
+            position = await count_position(client, resolve_target(rule), message_id,
+                                            rule["scheduled"], metrics.get("anchor"))
         await record_position(pool, bid, message_id, position)
         print(f"FLASH posição {bid} detectada={position}", flush=True)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         with contextlib.suppress(Exception):
             await note_position_attempt(pool, bid)
@@ -592,38 +682,41 @@ async def check_position(pool, client, rule, message_id, metrics) -> None:
         await preflight.close(client)
 
 
-async def recheck_position(pool, bid) -> int | None:
-    """(Re)confere a posição de uma reserva enviada usando a sessão retida.
-    Conexão própria, fora do caminho crítico do disparo. Usado pela varredura
-    de recuperação e pelo botão manual."""
+async def recheck_position(pool, bid, saved=False):
     async with pool.acquire() as c:
-        row = await c.fetchrow(
-            """SELECT b.id,b.session_enc,b.chat_id,b.access_hash,b.group_name,
-                      b.scheduled,b.sent_message_id,bp.triggered_at
-               FROM bookings b LEFT JOIN booking_preparation bp ON bp.booking=b.id
-               WHERE b.id=$1 AND b.state='sent' AND b.sent_message_id IS NOT NULL
-                 AND b.session_enc IS NOT NULL AND b.chat_id IS NOT NULL""",
-            bid,
-        )
-    if row is None:
-        return None
-    rule = dict(row)
-    rule["scheduled"] = row["scheduled"].astimezone(BRT)
-    trigger_at = row["triggered_at"] or rule["scheduled"]
-    client = telegram_client(decrypt_session(row["session_enc"]))
-    try:
-        async with asyncio.timeout(40):
-            await client.connect()
-            if not await client.get_me():
-                raise ValueError("Sessão indisponível para reconferir a posição.")
-            position = await count_position(
-                client, resolve_target(rule), row["sent_message_id"], trigger_at
-            )
-        await record_position(pool, bid, row["sent_message_id"], position)
-        print(f"FLASH posição {bid} reconferida={position}", flush=True)
-        return position
-    finally:
-        await preflight.close(client)
+        if saved:
+            row = await c.fetchrow(
+                """SELECT p.*,a.session_enc FROM personal_messages p JOIN telegram_accounts a ON a.id=p.account_id
+                WHERE p.id=$1 AND p.state='sent' AND p.sent_message_id IS NOT NULL
+                AND a.session_enc IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM personal_messages n WHERE n.account_id=p.account_id AND
+                    (n.state='sending' OR (n.state='linked' AND n.scheduled <= now()+interval '10 minutes'))
+                )""", bid)
+        else:
+            row = await c.fetchrow(
+                """SELECT id,session_enc,chat_id,access_hash,scheduled,sent_message_id,queue_anchor
+                FROM bookings WHERE id=$1 AND state='sent' AND sent_message_id IS NOT NULL
+                AND session_enc IS NOT NULL AND chat_id IS NOT NULL""", bid)
+        if not row:
+            return None
+        key = str(row["account_id"] if saved else bid)
+        if not await c.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1::text,78142))", key):
+            return None
+        try:
+            client = telegram_client(decrypt_session(row["session_enc"]))
+            try:
+                async with asyncio.timeout(40):
+                    await client.connect()
+                    if not await client.get_me():
+                        raise ValueError("Sessão indisponível")
+                    position = await count_position(client, resolve_target(dict(row)),
+                        row["sent_message_id"], row["scheduled"], row["queue_anchor"])
+            finally:
+                await preflight.close(client)
+        finally:
+            await c.execute("SELECT pg_advisory_unlock(hashtextextended($1::text,78142))", key)
+    await record_position(pool, bid, row["sent_message_id"], position, saved)
+    return position
 
 
 async def recover_positions(pool, stop) -> None:
@@ -633,7 +726,7 @@ async def recover_positions(pool, stop) -> None:
         try:
             async with pool.acquire() as c:
                 rows = await c.fetch(
-                    """SELECT b.id FROM bookings b
+                    """SELECT b.id,false AS saved FROM bookings b
                        WHERE b.state='sent' AND b.sent_message_id IS NOT NULL
                          AND b.detected_position IS NULL AND b.session_enc IS NOT NULL
                          AND b.chat_id IS NOT NULL
@@ -642,22 +735,30 @@ async def recover_positions(pool, stop) -> None:
                          AND (b.position_checked_at IS NULL
                               OR b.position_checked_at <= now()-make_interval(secs=>$2::double precision))
                          AND b.position_attempts < $3
-                       ORDER BY b.finished LIMIT $4""",
+                       UNION ALL SELECT p.id,true AS saved FROM personal_messages p
+                       JOIN telegram_accounts a ON a.id=p.account_id
+                       WHERE p.state='sent' AND p.sent_message_id IS NOT NULL AND a.session_enc IS NOT NULL
+                         AND p.detected_position IS NULL AND p.position_attempts < $3
+                         AND p.finished BETWEEN now()-interval '2 hours' AND now()-make_interval(secs=>$5::double precision)
+                         AND (p.position_checked_at IS NULL OR p.position_checked_at <= now()-make_interval(secs=>$2::double precision))
+                         AND NOT EXISTS (SELECT 1 FROM personal_messages n WHERE n.account_id=p.account_id
+                             AND (n.state='sending' OR (n.state='linked' AND n.scheduled<=now()+interval '10 minutes')))
+                       LIMIT $4""",
                     float(POSITION_DELAY + POSITION_RECOVER_MARGIN),
                     float(POSITION_RETRY_SECONDS),
                     POSITION_MAX_ATTEMPTS,
-                    POSITION_BATCH,
+                    POSITION_BATCH, float(POSITION_DELAY),
                 )
             for row in rows:
                 if stop.is_set():
                     return
                 try:
-                    await recheck_position(pool, row["id"])
+                    await recheck_position(pool, row["id"], row["saved"])
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     with contextlib.suppress(Exception):
-                        await note_position_attempt(pool, row["id"])
+                        await note_position_attempt(pool, row["id"], row["saved"])
                     print(
                         f"FLASH posição {row['id']} recuperação falhou={type(exc).__name__}",
                         flush=True,
@@ -762,7 +863,7 @@ async def run_personal(pool, mid, aid, worker_id=None):
                 await c.execute(
                     """UPDATE personal_messages SET state=$2,reason=$3,finished=now(),
                     triggered_at=coalesce($4,triggered_at),attempted_at=$5,confirmed_at=$6,
-                    dispatch_ms=$7,telegram_ms=$8
+                    dispatch_ms=$7,telegram_ms=$8,sent_message_id=$9,queue_anchor=$10
                     WHERE id=$1 AND state IN ('linked','sending')""",
                     bid,
                     outcome,
@@ -771,7 +872,7 @@ async def run_personal(pool, mid, aid, worker_id=None):
                     metrics.get("attempted_at"),
                     metrics.get("confirmed_at"),
                     metrics.get("dispatch_ms"),
-                    metrics.get("telegram_ms"),
+                    metrics.get("telegram_ms"), metrics.get("message_id"), metrics.get("anchor"),
                 )
                 if outcome != "sent":
                     print(

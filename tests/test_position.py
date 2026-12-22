@@ -31,7 +31,8 @@ def test_sent_message_id_absent():
 
 
 class _Msg:
-    def __init__(self, date):
+    def __init__(self, id, date):
+        self.id = id
         self.date = date
 
 
@@ -49,14 +50,43 @@ class _FakeClient:
 async def test_count_position_stops_at_trigger():
     t = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
     msgs = [
-        _Msg(t + timedelta(seconds=30)),
-        _Msg(t + timedelta(seconds=10)),
-        _Msg(t),
-        _Msg(t - timedelta(seconds=1)),
+        _Msg(103, t + timedelta(seconds=30)),
+        _Msg(102, t + timedelta(seconds=10)),
+        _Msg(100, t),
+        _Msg(99, t - timedelta(seconds=1)),
     ]
-    assert await count_position(_FakeClient(msgs), None, 100, t) == 3
+    assert await count_position(_FakeClient(msgs), None, 103, t) == 3
 
 
 async def test_count_position_empty():
     t = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
-    assert await count_position(_FakeClient([]), None, 100, t) == 0
+    assert await count_position(_FakeClient([]), None, 100, t) is None
+
+
+async def test_count_position_subsecond_trigger_includes_own_message():
+    # Gatilho com fração; Telegram trunca a data da mensagem para o segundo.
+    t = datetime(2026, 12, 19, 12, 0, 0, 123456, tzinfo=timezone.utc)
+    whole = t.replace(microsecond=0)
+    msgs = [_Msg(100, whole), _Msg(99, whole - timedelta(seconds=5))]
+    assert await count_position(_FakeClient(msgs), None, 100, t) == 1
+
+async def test_burst_and_anchor():
+    t=datetime.now(timezone.utc).replace(microsecond=0)
+    msgs=[_Msg(i,t) for i in range(160,99,-1)]
+    assert await count_position(_FakeClient(msgs),None,160,t,100)==60
+    assert await count_position(_FakeClient(msgs),None,160,t,159)==1
+    assert await count_position(_FakeClient(msgs[1:]),None,160,t,100) is None
+    msgs[2].action=True
+    assert await count_position(_FakeClient(msgs),None,160,t,100)==59
+
+
+async def test_limit():
+    t=datetime.now(timezone.utc)
+    msgs=[_Msg(i,t) for i in range(5001,0,-1)]
+    assert await count_position(_FakeClient(msgs),None,5001,t) is None
+
+
+def test_id_matches_request():
+    from types import SimpleNamespace as NS
+    updates=_updates(types.UpdateMessageID(id=1,random_id=1),types.UpdateMessageID(id=2,random_id=2))
+    assert sent_message_id(updates,NS(random_id=2))==2
