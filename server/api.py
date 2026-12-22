@@ -807,6 +807,7 @@ class LoginCancel(Input):
 class SelectGroup(Input):
     chat_id: int
     access_hash: int | None = None
+    name: str | None = Field(default=None, max_length=255)
 
 
 @app.post("/api/bookings/{bid}/login/start")
@@ -961,11 +962,15 @@ async def set_group(bid: UUID, data: SelectGroup, c=Depends(admin)):
         "SELECT id, state, session_enc FROM bookings WHERE id=$1 FOR UPDATE", bid
     )
     ensure(row and row["session_enc"] and row["state"] == "linked", "Sessão/estado inválido.")
+    # O nome exibido passa a ser o título real do grupo no Telegram (vindo da lista
+    # de diálogos da sessão), não o texto que a cliente digitou no formulário.
     await c.execute(
-        """UPDATE bookings SET chat_id=$2, access_hash=$3 WHERE id=$1""",
+        """UPDATE bookings SET chat_id=$2, access_hash=$3,
+           group_name=coalesce(nullif(trim($4),''), group_name) WHERE id=$1""",
         bid,
         data.chat_id,
         data.access_hash,
+        data.name,
     )
     await record(c, bid, "group_set")
     return {"ok": True}
