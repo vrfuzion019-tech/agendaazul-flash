@@ -203,3 +203,27 @@ input:focus,select:focus,textarea:focus{border-color:#a568ff;box-shadow:0 0 0 3p
   .summary .requested-detail {align-items:flex-start;flex-direction:column}
   .summary .requested-detail b {text-align:left}
 }
+
+.unified-sessions .filters {padding:0 0 18px;flex-wrap:wrap}
+.unified-sessions .personal-accounts {grid-template-columns:minmax(0,1fr)}
+.unified-sessions .personal-account-name {white-space:normal;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+.unified-sessions button.session-details {
+  background:transparent; border:0; padding:0; height:auto; color:inherit;
+  text-align:left; justify-items:start; box-shadow:none; display:grid;
+}
+.unified-sessions button.session-details:hover b {text-decoration:underline}
+.unified-sessions .personal-account-actions {min-width:0}
+@media(max-width:1050px){
+  .unified-sessions .personal-account-actions {width:100%}
+  .unified-sessions .personal-account-actions button {flex:1 1 auto}
+}
+@media(max-width:600px){
+  .unified-sessions .personal-account-actions {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+  .unified-sessions .personal-account-actions .primary {grid-column:1/-1}
+  .unified-sessions .personal-account-actions button {height:auto;min-height:44px;padding:9px 5px;line-height:1.25}
+  .unified-sessions .personal-account {gap:9px}
+  .unified-sessions .personal-account-name {flex-basis:125px}
+}
+@media(max-width:374px){
+  .unified-sessions .filters label input[type="date"] {padding-inline:5px;font-size:14px}
+}

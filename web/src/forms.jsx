@@ -244,7 +244,7 @@ const reasons = {
   permission: "Grupo indisponível.",
   late: "Janela de envio encerrada.",
 };
-export function Details({ id, formKey, onChange, close }) {
+export function Details({ id, formKey, onChange, close, initialEdit=false }) {
   const numbers=useSavedNumbers(true,id);
   const [r, set] = useState(null),
     [key, setKey] = useState(formKey),
@@ -252,7 +252,7 @@ export function Details({ id, formKey, onChange, close }) {
     [error, fail] = useState(""),
     [busy, saving] = useState(false),
     [confirm, ask] = useState(null),
-    [editing, setEditing] = useState(false),
+    [editing, setEditing] = useState(initialEdit),
     [editBody, setEditBody] = useState(""),
     [editDate, setEditDate] = useState(""),
     [editTime, setEditTime] = useState(""),
@@ -283,6 +283,11 @@ export function Details({ id, formKey, onChange, close }) {
   useEffect(() => {
     get();
   }, [id]);
+  useEffect(()=>{
+    if (initialEdit && r && editing) {
+      document.querySelector("dialog .booking-editor")?.scrollIntoView({block:"start"});
+    }
+  },[initialEdit,r,editing]);
   async function act(action, extra = {}) {
     fail("");
     saving(true);
@@ -496,7 +501,7 @@ export function Details({ id, formKey, onChange, close }) {
               Editar horário / mensagem
             </button>
           ) : (
-            <form className="flow" onSubmit={saveEdit}>
+            <form className="flow booking-editor" onSubmit={saveEdit}>
               <b>Editar agendamento</b>
               <div className="row2">
                 <label>

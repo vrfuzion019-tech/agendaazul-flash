@@ -71,55 +71,87 @@ export function AddSession({ done, close }) {
   </form>;
 }
 
-export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
-  const [accounts, setAccounts] = useState(null);
+export function AccountSessions({rows, demo, open, onAdd, onProgram, onChange, onRefresh, offset, skip, more, children}) {
   const [error, fail] = useState("");
   const [busy, setBusy] = useState("");
-  const [reload, setReload] = useState(0);
-  useEffect(() => {
-    let live = true;
-    api("telegram-sessions").then(r=>{ if(live){setAccounts(r);fail("");} }).catch(e=>live&&fail(e.message));
-    return ()=>{live=false;};
-  }, [version,reload]);
-  async function remove(account) {
-    if (!window.confirm("Remover esta sessão do painel e cancelar todas as mensagens pendentes desta conta? Para encerrar a autorização no Telegram, use Configurações > Dispositivos no aplicativo.")) return;
-    setBusy(account.id); fail("");
+  async function run(a, action) {
+    const saved = a.source === "saved";
+    const label = (a.name || "Conta") + " · " + (a.session_phone || a.phone);
+    if (action === "remove") {
+      const prompt = saved
+        ? "Remover " + label + " do painel e cancelar as mensagens pendentes desta conta? Para encerrar a autorização no Telegram, use Dispositivos no aplicativo."
+        : "Remover a sessão de " + label + " apenas da reserva de " + full(a.scheduled) + " às " + time(a.scheduled) + " (" + destinationLabel(a) + ")? O pagamento será mantido. Será preciso vincular a conta novamente para enviar.";
+      if (!window.confirm(prompt)) return;
+    }
+    const route = saved ? "telegram-sessions/"+a.id : "bookings/"+a.id;
+    setBusy(action+a.id);
+    fail("");
     try {
-      await api("telegram-sessions/"+account.id+"/remove", {});
-      setReload(x=>x+1); onChange("Sessão removida do painel.");
-    } catch(e){fail(e.message);} finally{setBusy("");}
+      if (action === "remove") {
+        const result = await api(route+(saved?"/remove":"/session/revoke"),{});
+        onChange(saved ? "Sessão removida do painel." : result.state==="sending"
+          ? "Envio já iniciado. Confira o resultado antes de repetir."
+          : "Sessão removida desta reserva. Vínculo pendente.");
+      } else if (saved) {
+        const result = await api(route+"/groups/refresh",{});
+        onChange("Sessão verificada. Grupos disponíveis — "+result.groups.length);
+      } else if (a.delivery==="local") {
+        const current = await api(route);
+        onChange(current.online ? "Agente online." : "Agente sem sinal recente.");
+      } else if (a.chat_id) {
+        await api(route+"/check-destination",{});
+        onChange("Sessão verificada e destino confirmado.");
+      } else {
+        const result = await api(route+"/groups");
+        onChange("Sessão verificada. Selecione o grupo de destino entre os "+result.groups.length+" disponíveis.");
+      }
+    } catch(e) {fail(label+" — "+e.message);}
+    finally {setBusy("");}
   }
-  async function checkSession(account) {
-
-    setBusy(account.id); fail("");
-    try {
-      const r = await api("telegram-sessions/"+account.id+"/groups/refresh", {});
-      setReload(x=>x+1); onChange("Sessão verificada. Grupos disponíveis — " + r.groups.length);
-    } catch(e){fail(e.message);} finally{setBusy("");}
-  }
-  return <section className="card personal-panel">
+  return <section className="card personal-panel unified-sessions">
     <div className="sectionhead">
-      <div><h2>Minhas contas Telegram</h2><p className="hint">Conecte seu número e programe mensagens nos seus grupos. A verificação atualiza a lista de grupos sem pedir outro código.</p></div>
-      <button className="secondary" disabled={!!busy} onClick={()=>setReload(x=>x+1)}><RefreshCw/> Atualizar</button>
+      <div><p className="hint">As datas filtram os agendamentos. As contas salvas ficam disponíveis em qualquer período.</p></div>
+      <button className="secondary" disabled={!!busy} onClick={()=>{fail("");onRefresh();}}><RefreshCw/> Atualizar</button>
     </div>
+    {children}
     <ErrorText msg={error} />
     {demo && <p className="quote">A demonstração não permite conectar contas reais.</p>}
-    {accounts === null ? <p className="hint">Carregando contas…</p> : accounts.length === 0 ? <div className="personal-empty">
+    {!rows ? <p className="hint">Carregando sessões…</p> : !rows.length ? <div className="personal-empty">
       <span className="personal-icon"><Smartphone /></span>
-      <b>Nenhuma conta conectada</b>
+      <b>Nenhuma sessão encontrada</b>
       <button className="primary" disabled={demo} onClick={onAdd}><Plus /> Adicionar sessão</button>
     </div> : <div className="personal-accounts">
-      {accounts.map(a=><div className="personal-account" key={a.id}>
-        <span className="personal-icon"><Smartphone/></span>
-        <div className="personal-account-name"><b>{a.name||"Conta Telegram"}</b><small>{a.phone}</small></div>
-        <span className="personal-saved">Sessão salva</span>
-        <div className="personal-account-actions">
-          <button className="primary" disabled={!!busy} onClick={()=>onProgram(a)}><Send/> Programar mensagem</button>
-          <button className="secondary" disabled={!!busy} onClick={()=>checkSession(a)} title="Atualizar grupos"><RefreshCw/> Verificar sessão</button>
-          <button className="secondary" disabled={!!busy} onClick={()=>remove(a)}><Trash2/> Remover</button>
-        </div>
-      </div>)}
+      {rows.map(a=>{
+        const saved = a.source==="saved";
+        const local = a.delivery==="local";
+        const linked = saved || (a.state==="linked" && (local || a.has_session));
+        const state = local && linked ? (a.online?"online":"offline") : linked && a.chat_id ? "configured" : "pending";
+        const info = <><b>{a.name||"Conta Telegram"}</b><small>{a.session_phone || a.phone}</small>
+          {!saved && <small>{full(a.scheduled)} às {time(a.scheduled)} · {destinationLabel(a)}</small>}
+          {!saved && a.destination_name && a.destination_id && <small>ID {a.destination_id}</small>}
+        </>;
+        return <article className="personal-account" key={(saved?"account":"booking")+a.id}>
+          <span className="personal-icon"><Smartphone/></span>
+          {saved ? <div className="personal-account-name">{info}</div> :
+            <button type="button" className="personal-account-name session-details" title="Ver dados do agendamento" onClick={()=>open(a)}>{info}</button>}
+          {saved ? <span className="personal-saved">Sessão salva</span> : <Badge state={state}/>}
+          <div className="personal-account-actions">
+            <button className="primary" disabled={!!busy || (saved && demo)} onClick={()=>linked && (saved || local || a.chat_id) ? onProgram(a) : open(a)}>
+              <Send/> {linked ? "Programar mensagem" : "Concluir vínculo"}
+            </button>
+            {linked && <>
+              <button className="secondary" disabled={!!busy || demo} onClick={()=>run(a,"check")}>
+                <RefreshCw/> {busy==="check"+a.id ? "Verificando…" : "Verificar sessão"}
+              </button>
+              <button className="secondary" disabled={!!busy || demo} onClick={()=>run(a,"remove")}>
+                <Trash2/> {busy==="remove"+a.id ? "Removendo…" : "Remover"}
+              </button>
+            </>}
+          </div>
+        </article>;
+      })}
     </div>}
+    <Pager n={more?50:0} page={offset} setPage={skip}/>
   </section>;
 }
 

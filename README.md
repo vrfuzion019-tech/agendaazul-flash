@@ -6,14 +6,14 @@ Painel de agendamento de mensagens para visitas pelo Telegram. O Magnata Telegra
 
 A pasta Magnata-Telegramas contém os arquivos da raiz do projeto. Mantenha os nomes atuais dos serviços, as chaves, o banco e o endereço do formulário. Ao instalar esta versão, publique **agenda-api e agenda-worker** a partir da mesma revisão, de preferência fora de uma janela de envio. O worker precisa da atualização para descartar mensagens preparadas que tenham sido editadas. Não é preciso recriar o repositório ou o banco.
 
-## Minhas contas Telegram (novo)
+## Sessões
 
 1. Abra **Sessões → Adicionar sessão** no painel administrativo.
 2. Digite seu telefone completo, com DDI (ex.: +5511999999999).
 3. Confirme o código recebido no Telegram/SMS. Se a conta tiver verificação em duas etapas, digite sua senha 2FA (não é o PIN local do aplicativo).
 4. A conexão fica salva no PostgreSQL, cifrada com SESSION_KEY. A janela para programar a mensagem aparece automaticamente após o login.
 5. Escolha um grupo real listado pela sua conta, data e hora de Brasília, modalidade (Aberto sem OK / Aberto com OK / Fechado) e texto da mensagem. Para Aberto com OK, informe o ID numérico do remetente autorizado e texto de autorização.
-6. Clique em **Agendar envio**. A fila pessoal aparece em **Sessões** e **Programadas**, sem afetar clientes, valores ou pagamentos.
+6. Clique em **Agendar envio**. A fila pessoal aparece em **Programadas**, sem afetar clientes, valores ou pagamentos.
 7. Para outro envio, entre em **Sessões → Programar mensagem** na conta salva. Atualize os grupos se necessário.
 8. Para cancelar um envio pendente, use o botão na lista. Para remover a conta, clique em **Remover** (apaga a sessão local e cancela os pendentes). Para encerrar a autorização também no Telegram, acesse Configurações → Dispositivos no aplicativo Telegram.
 

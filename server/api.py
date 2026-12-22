@@ -328,12 +328,27 @@ async def panel(
         and (agent_hash is null) and pulse<now()-interval '25 seconds'""")
         await c.execute("""update bookings set state='sent',finished=scheduled where state='linked'
           and scheduled<=now() and pulse is not null and agent_hash is null""")
-    rows = await c.fetch(
+    # Page saved accounts and scheduled sessions together, without sharing authorizations.
+    session_view = status in ("sessions", "saved", "configured", "pending", "online", "offline")
+    first = max(0, offset)
+    saved = []
+    if status in ("sessions", "saved"):
+        match = """ FROM telegram_accounts a WHERE a.session_enc IS NOT NULL AND
+            (a.name ILIKE '%'||$1||'%' OR a.phone ILIKE '%'||$1||'%'
+             OR EXISTS (SELECT 1 FROM telegram_groups g WHERE g.account_id=a.id
+                  AND (g.name ILIKE '%'||$1||'%' OR g.chat_id::text ILIKE '%'||$1||'%')))"""
+        saved = await c.fetch("""SELECT a.id,a.name,a.phone,a.connected_at,'saved' AS source,
+            (SELECT count(*) FROM personal_messages p WHERE p.account_id=a.id
+             AND p.state IN ('linked','sending')) AS pending""" + match +
+            " ORDER BY a.connected_at DESC,a.id LIMIT 51 OFFSET $2", q[:100], first)
+        if first:
+            first = 0 if saved else max(0, first - await c.fetchval("SELECT count(*)"+match, q[:100]))
+    rows = [] if status == "saved" or len(saved) >= 51 else await c.fetch(
         "select "
         + FIELDS
         + ADMIN_JOIN
         + """where b.scheduled>=$1 and b.scheduled<$2
-        and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%'
+        and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%' or b.session_phone ilike '%'||$3||'%'
              or i.group_name ilike '%'||$3||'%' or d.title ilike '%'||$3||'%'
              or coalesce(b.chat_id,d.target_id)::text ilike '%'||$3||'%')
         and (case $4::text when 'manual' then b.delivery='manual' and b.state='ready' when 'ready' then b.delivery!='manual' and b.state='ready' when '' then true when 'pending' then (b.delivery!='manual' and b.state in ('ready','form')) or (b.delivery='managed' and b.state='linked' and b.chat_id is null)
@@ -344,13 +359,14 @@ async def panel(
         when 'paid' then b.paid is not null
         when 'programadas' then b.state in ('ready','linked','sending') and b.scheduled>=now()
         else b.state=$4 end)
-        order by (case when $6::boolean then b.scheduled < now() else false end), b.scheduled,b.id limit 50 offset $5""",
+        order by (case when $6::boolean then b.scheduled < now() else false end), b.scheduled,b.id limit $7 offset $5""",
         lo,
         hi,
         q[:100],
         status,
-        max(0, offset),
+        first,
         upcoming_first,
+        51-len(saved) if session_view else 50,
     )
     upcoming = await c.fetchrow(
         "select "
@@ -362,7 +378,8 @@ async def panel(
         (b.delivery='managed' and b.chat_id is not null and b.session_enc is not null))
         ORDER BY b.scheduled,b.id limit 1"""
     )
-    counts = await c.fetchrow("""select count(*) filter(where delivery='local' and state='linked' and pulse>now()-interval '45 seconds') as online,
+    counts = await c.fetchrow("""select (SELECT count(*) FROM telegram_accounts WHERE session_enc IS NOT NULL) as saved,
+        count(*) filter(where delivery='local' and state='linked' and pulse>now()-interval '45 seconds') as online,
         count(*) filter(where delivery='local' and state='linked' and (pulse is null or pulse<=now()-interval '45 seconds')) as offline,
         count(*) filter(where delivery='managed' and state='linked' and chat_id is not null) as configured,
         count(*) filter(where (state in ('form','ready') and delivery!='manual') or
@@ -386,7 +403,8 @@ async def panel(
         hi + timedelta(days=7),
     )
     return dict(
-        rows=[dict(r) for r in rows],
+        rows=[dict(r) for r in [*saved, *rows][:50]],
+        has_more=len(saved)+len(rows)>50,
         intake_pending=await c.fetchval("SELECT count(*) FROM intake_requests WHERE status='pending'"),
         upcoming=dict(upcoming) if upcoming else None,
         counts=dict(counts),
@@ -970,8 +988,8 @@ async def revoke_session(bid: UUID, c=Depends(admin)):
     async with c.transaction():
         row = await c.fetchrow(
             """UPDATE bookings SET session_enc=null, session_phone=null, session_at=null,
-                   chat_id=null, access_hash=null, state=CASE WHEN state='linked' THEN 'ready' ELSE state END
-             WHERE id=$1 RETURNING id, state""",
+                   chat_id=null, access_hash=null, agent_hash=null, pulse=null, state=CASE WHEN state='linked' THEN 'ready' ELSE state END
+             WHERE id=$1 AND (delivery='managed' OR (delivery='local' AND state='linked')) RETURNING id, state""",
             bid,
         )
         ensure(row, "Agendamento não encontrado.", 404)

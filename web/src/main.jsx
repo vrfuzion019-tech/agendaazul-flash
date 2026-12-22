@@ -248,6 +248,7 @@ function Next({ row, open, serverNow }) {
   );
 }
 const cases = [
+  ["saved","Salvas","#7bbaff"],
   ["online", "Online", "#ab77ff"],
   ["configured","Configuradas","#6de1ce"],
   ["pending", "Pendentes", "#ffcf83"],
@@ -326,15 +327,14 @@ function Sessions({ data, jump }) {
 function Table({ page, rows, open, period }) {
   let client = page === 3,
     financial = page === 5,
-    sessions = page === 4,
-    programadas = page === 2;
+    isOverview = page === 0;
   const heads = client
     ? ["Cliente", "Serviços", "Última visita", ""]
     : [
         "Horário",
         "Cliente",
-        financial ? "Valor" : sessions ? "Origem / sinal" : "Destino",
-        financial ? "Pagamento" : sessions ? "Conexão" : "Status",
+        financial ? "Valor" : "Destino",
+        financial ? "Pagamento" : "Status",
         "",
       ];
   return !rows.length ? (
@@ -342,9 +342,7 @@ function Table({ page, rows, open, period }) {
       text={
         client
           ? "Nenhum cliente encontrado."
-          : sessions
-            ? "Nenhuma sessão neste período."
-            : undefined
+          : undefined
       }
     />
   ) : (
@@ -352,7 +350,7 @@ function Table({ page, rows, open, period }) {
       className={
         "listing " +
         (client ? "customers" : "") +
-        (page === 0 ? " compact" : "")
+        (isOverview ? " compact" : "")
       }
     >
       <div className="thead">
@@ -371,12 +369,6 @@ function Table({ page, rows, open, period }) {
                 : r.state === "cancelled" || r.state === "expired"
                   ? r.state
                   : "unpaid"
-          : sessions
-            ? r.delivery==="managed" ? (r.state==="linked"&&r.chat_id?"configured":"pending") : r.state === "linked"
-              ? r.online
-                ? "online"
-                : "offline"
-              : "pending"
             : r.delivery==="managed"&&r.state==="linked"&&!r.chat_id?"pending": r.delivery === "manual" && r.state === "ready"
               ? "manual"
               : r.state;
@@ -407,11 +399,6 @@ function Table({ page, rows, open, period }) {
                           ? money(r.refund) + " de devolução"
                           : "Serviço avulso"}
                       </small>
-                    </>
-                  ) : sessions ? (
-                    <>
-                      <strong>{r.delivery==="managed"?"Servidor":r.pulse ? time(r.pulse) : "Sem sinal"}</strong>
-                      <small>{destinationLabel(r)}</small>
                     </>
                   ) : (
                     <>
@@ -445,7 +432,7 @@ function Filters({
 }) {
   const opts =
     page === 4
-      ? ["online", "configured", "pending", "offline"]
+      ? ["saved", "online", "configured", "pending", "offline"]
       : page === 5
         ? ["paid", "unpaid", "refund", "returned"]
         : page === 2
@@ -625,6 +612,7 @@ function Dashboard() {
             if (!active) return;
             result.scheduledRows = bookings;
           }
+          if (page === 4) { result.sessionRows = result.rows; result.rows = []; }
           load(result);
           people(list);
           fail("");
@@ -841,7 +829,7 @@ function Dashboard() {
                     "Organize as reservas e acompanhe cada envio.",
                     "Mensagens programadas e prontas para envio.",
                     "Consulte o cadastro e agende novas visitas.",
-                    "Acompanhe a conexão das contas do Telegram.",
+                    "Gerencie as contas salvas e os vínculos de cada agendamento.",
                     "Confira os pagamentos e as devoluções por data de visita.",
                     "Consulte os valores, garantias e condições de envio.",
                     "Receba e confira solicitações do formulário público.",
@@ -895,8 +883,6 @@ function Dashboard() {
           {(home || page === 5) && (
             <Stats data={data} day={day} jump={go} finance={page === 5} />
           )}
-          {page === 4 && <AccountSessions version={version} demo={data.demo}
-              onAdd={()=>dialog({type:"telegram"})} onProgram={account=>dialog({type:"personalProgram",account})} onChange={changed}/>}
           {home ? (
             <div className="overview">
               <section className="card agenda">
@@ -924,6 +910,16 @@ function Dashboard() {
                 <Sessions data={data} jump={go} />
               </div>
             </div>
+          ) : page === 4 ? (
+            <AccountSessions rows={data.sessionRows} demo={data.demo} open={open}
+              {...{offset, skip}} more={data.has_more}
+              onRefresh={()=>refresh(x=>x+1)}
+              onAdd={()=>dialog({type:"telegram"})}
+              onProgram={a=>dialog(a.source==="saved" ? {type:"personalProgram",account:a} :
+                {type:"details",id:a.id,edit:true})}
+              onChange={changed}>
+              <Filters {...{page,start:day,end,setStart:setDay,setEnd,q,setQ,status,setStatus}}/>
+            </AccountSessions>
           ) : page === 6 ? (
             <Rules />
           ) : page === 7 ? (
@@ -947,7 +943,6 @@ function Dashboard() {
             </ScheduledMessages>
           ) : (
             <section className="card results">
-              {page===4 && <div className="sectionhead"><h2>Sessões de agendamentos de clientes</h2></div>}
               <Filters
                 {...{
                   page,
@@ -999,6 +994,7 @@ function Dashboard() {
             <Details
               id={modal.id}
               formKey={modal.key}
+              initialEdit={modal.edit}
               onChange={changed}
               close={close}
             />

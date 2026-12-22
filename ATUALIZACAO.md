@@ -1,6 +1,16 @@
-# Magnata Telegramas • magnata-4.1
+# Magnata Telegramas • 4.1.1 • Sessões
 
 Versão de 22/12/2026. Pacote de código para os serviços já existentes. A instalação não foi feita em produção.
+
+## Sessões unificadas
+
+A atualização de 4.1 para 4.1.1 muda a API e o painel. O worker mantém o identificador magnata-4.1 e não houve alteração no esquema do banco em relação à versão 4.1. Para aplicar somente essa atualização, publique o agenda-api. Se os dois serviços estiverem com deploy automático, programe a publicação fora da janela de envios.
+
+- Sessões reúne as contas salvas e os vínculos por reserva numa lista paginada. A busca inclui nome, telefone e grupo. As datas delimitam as reservas. Contas salvas não dependem de data.
+- Programar mensagem inicia um novo envio na conta salva ou abre a edição do pedido na reserva. Se faltar o grupo, escolha primeiro o destino. Clique no nome da cliente para abrir os detalhes.
+- Verificar sessão consulta os grupos da conta salva, confere o destino da reserva ou consulta o último sinal do agente local. As proteções contra consultas próximas do envio permanecem.
+- Remover uma conta salva cancela suas mensagens pessoais pendentes. Remover o vínculo de uma reserva preserva o pagamento e exige nova autorização antes do envio. Confirme o grupo e o horário no aviso. Uma tentativa já iniciada pode ser concluída.
+- Concluir vínculo abre as reservas que ainda não têm sessão. Uma conta salva e uma reserva podem ter o mesmo número. Cada linha mantém seu próprio vínculo e os limites da autorização original.
 
 ## Destino do disparo
 
@@ -34,7 +44,7 @@ A suíte inclui testes de recuperação de nomes, busca, preservação do destin
 - A remoção local de uma sessão preserva o resultado de um envio iniciado. A API e o worker recuperam tentativas travadas há mais de 90 segundos para conferência. A resolução manual limpa os dados temporários.
 - A seleção de grupo usa o destino obtido do Telegram. Alterar o nome de um grupo vinculado fica bloqueado também no servidor. A confirmação para WhatsApp usa Magnata Telegramas.
 - O botão Verificar sessão consulta grupos. O acesso automático por leitura de códigos e os nove testes referentes ao fluxo antigo foram retirados. Uma autorização inválida requer participação da titular. A consulta manual fica bloqueada perto do horário para evitar concorrência com a preparação.
-- 59 testes passaram em PostgreSQL local. Inclusos três grupos fechados simultâneos, reconexão durante a escuta, cancelamento durante nova tentativa, disputa de 30 execuções pela mesma reserva e um ensaio de 2.000 reservas sintéticas no caminho local da API. O ensaio não mede 2.000 envios Telegram.
+- 66 testes passaram em PostgreSQL local. Inclusos três grupos fechados simultâneos, reconexão durante a escuta, cancelamento durante nova tentativa, disputa de 30 execuções pela mesma reserva e um ensaio de 2.000 reservas sintéticas no caminho local da API. O ensaio não mede 2.000 envios Telegram.
 - Build de produção do front e verificação estática Ruff F/E9 concluídos. Chromium com larguras de 320 a 1440 px em diferentes cenários, incluindo formulário, recuperação de falhas, painel e edição. A simulação não substitui aparelhos físicos, Telegram real ou o ambiente Render. Um sinal que só ocorreu durante uma desconexão pode ser perdido. Nenhuma posição ou latência é garantida.
 
 Os testes de integração precisam de bases PostgreSQL locais, descartáveis e separadas, com nomes terminados em _test. Aponte TEST_DATABASE_URL e LOAD_DATABASE_URL apenas para essas bases. Instale requirements-dev.txt, compile o front em web com npm ci e npm run build e rode python -m pytest -q na raiz. Os roteiros tests/mobile_smoke.py e tests/desktop_smoke.py usam uma API de teste separada e Chromium.

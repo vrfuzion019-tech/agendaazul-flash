@@ -348,3 +348,44 @@ async def test_legacy_history(env):
         row = await api.get_booking(bid, c)
         assert row["state"] == "sent" and row["chat_id"] is None
         assert row["destination_name"] == "Grupo" and row["destination_id"] == "-17"
+
+
+@pytest.mark.parametrize("size", [0, 1, 49, 50, 51, 101])
+async def test_session_pages(env, size):
+    day = now().date()
+    async with env.pool.acquire() as c:
+        await c.execute(
+            """INSERT INTO telegram_accounts(telegram_id,name,phone,session_enc)
+            SELECT i,'Pessoa '||i,'+5511'||i,'private-token' FROM generate_series(1,$1::int) i""",
+            size,
+        )
+        bids = [await make(env, now() + timedelta(hours=i)) for i in (1, 2, 3)]
+        seen = []
+        for offset in range(0, size + 3, 50):
+            data = await api.panel(
+                day, day + timedelta(days=1), status="sessions", offset=offset, c=c
+            )
+            assert data["has_more"] == (size + 3 > offset + 50)
+            assert "private-token" not in str(data)
+            seen.extend(r["id"] for r in data["rows"])
+        assert len(seen) == len(set(seen)) == size + 3 and seen[-3:] == bids
+        picked = await api.panel(day, day + timedelta(days=1), status="configured", c=c)
+        assert [r["id"] for r in picked["rows"]] == bids
+
+
+async def test_session_removal_isolated(env):
+    a, b = [await make(env, now() + timedelta(hours=i)) for i in (1, 2)]
+    async with env.pool.acquire() as c:
+        await c.execute("UPDATE bookings SET session_phone='+5511999991122'")
+        await c.execute("""INSERT INTO telegram_accounts(telegram_id,name,phone,session_enc)
+            VALUES(1,'Titular','+5511999991122','private-token')""")
+        await api.revoke_session(a, c)
+        assert await c.fetchval(
+            "SELECT state='ready' AND paid IS NOT NULL AND session_enc IS NULL FROM bookings WHERE id=$1",
+            a,
+        )
+        assert await c.fetchval(
+            "SELECT state='linked' AND session_enc IS NOT NULL FROM bookings WHERE id=$1",
+            b,
+        )
+        assert await c.fetchval("SELECT session_enc IS NOT NULL FROM telegram_accounts")

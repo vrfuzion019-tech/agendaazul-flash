@@ -51,6 +51,7 @@ export const modeIcons = {
   clock: Clock3,
 };
 export const states = {
+  saved: ["Sessão salva", "green"],
   unpaid: ["Aguardando Pix", "orange"],
   form: ["Cadastro", "orange"],
   ready: ["Vínculo pendente", "orange"],
