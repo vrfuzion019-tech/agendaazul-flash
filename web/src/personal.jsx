@@ -1,7 +1,7 @@
-import {BookingStatus, BookingNote, destinationLabel, SessionCheck, useSavedNumbers} from "./bookingStatus";
+import {BookingStatus, BookingNote, GroupDetails, destinationLabel, SessionCheck, useSavedNumbers} from "./bookingStatus";
 import React, { useEffect, useState, useRef } from "react";
 import { Smartphone, Plus, RefreshCw, Send, Trash2, Users, Zap, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { api, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
+import { api, Person, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
 
 export function AddSession({ done, close }) {
   const [stage, setStage] = useState("phone");
@@ -220,22 +220,8 @@ export function ProgramMessage({account, done, close}) {
   </form>;
 }
 
-function mergeSchedules(bookings, messages, {day,end,q,status,now}) {
-  const term=q.trim().toLowerCase();
-  const manual=messages.filter(r=>{
-    const date=dateKey(r.scheduled);
-    return date>=day && date<=end &&
-      (status && status!=="programadas" ? r.state===status :
-        ["linked","sending"].includes(r.state) && Date.parse(r.scheduled)>=Date.parse(now)) &&
-      [r.name,r.phone,r.group_name,r.destination_id,r.body].some(value=>String(value||"").toLowerCase().includes(term));
-  });
-  return [...bookings.map(row=>({row,booking:true})),...manual.map(row=>({row,booking:false}))]
-    .sort((a,b)=>Date.parse(a.row.scheduled)-Date.parse(b.row.scheduled));
-}
-
-export function ScheduledMessages({version,onChange,bookings,open,day,end,q,status,offset,skip,now,children}) {
+export function ScheduledMessages({version,onChange,bookings,open,offset,skip,more,children}) {
   const numbers=useSavedNumbers(true,version);
-  const [rows,setRows]=useState(null);
   const [err,fail]=useState("");
   const [busy,setBusy]=useState("");
   const [worker,setWorker]=useState(null);
@@ -245,8 +231,8 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
       if(inFlight)return;
       inFlight=true;
       try {
-        const [messages, health]=await Promise.all([api("personal-messages?scheduled_only=true"),api("delivery-worker")]);
-        if(active){setRows(messages);setWorker(health);fail("");}
+        const health=await api("delivery-worker");
+        if(active){setWorker(health);fail("");}
       } catch(e){if(active)fail(e.message);}
       finally{inFlight=false;}
     };
@@ -259,8 +245,6 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
     try{await api("personal-messages/"+r.id+"/cancel",{});onChange("Mensagem cancelada.");}
     catch(e){fail(e.message);}finally{setBusy("");}
   }
-  const all=mergeSchedules(bookings||[],rows||[],{day,end,q,status,now});
-  const visible=all.slice(offset*50,offset*50+50);
   return <section className="card personal-panel">
     <div className="sectionhead"><h2>Disparos programados</h2></div>
     <div className={"delivery-health "+(worker?.online?"delivery-online":"delivery-offline")}>
@@ -272,8 +256,10 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
     </div>
     <ErrorText msg={err}/>
     {children}
-    {(rows===null&&!err)||!bookings?<p className="hint">Carregando mensagens…</p>:!visible.length?<p className="hint">{err?"Não foi possível carregar todos os disparos.":"Nenhum disparo programado nesta página."}</p>:<div className="personal-accounts">{visible.map(({row:r,booking})=>booking?(
-      <article key={"booking-"+r.id} className="personal-message">
+    {!bookings ? <p className="hint">Carregando mensagens…</p> : !bookings.length ?
+      <p className="hint">Nenhum disparo programado nesta página.</p> :
+      <div className="personal-accounts">{bookings.map(r=>(
+      <article key={r.delivery+"-"+r.id} className="personal-message">
         <div className="personal-message-top"><b><Users size={16}/> {destinationLabel(r)}</b>
           <BookingStatus row={r} numbers={numbers}/>
         </div>
@@ -281,13 +267,50 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
         {r.destination_name && r.destination_id && <small>ID do grupo · {r.destination_id}</small>}
         {r.requested_group && <small>Grupo informado · {r.requested_group}</small>}
         <BookingNote row={r} numbers={numbers}/>
-        <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>
-      </article>
-    ):<article key={"manual-"+r.id} className="personal-message">
-      <div className="personal-message-top"><b><Users size={16}/> {r.group_name}</b>{r.state==="linked"&&r.prepared_at&&worker?.online&&r.prepared_worker===worker.worker_id?<span className="delivery-ready"><Zap size={13}/> Preparado</span>:<Badge state={r.state}/>}</div>
-      <small>{r.name||r.phone} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]}</small>
-      {r.destination_id && <small>ID do grupo · {r.destination_id}</small>}
-      <SessionCheck row={r}/><p className="wrap">{r.body}</p>
+        {r.state==="linked" && r.prepared_at && worker?.online && r.prepared_worker===worker.worker_id &&
+          <span className="delivery-ready"><Zap size={13}/> Preparado</span>}
+        <SessionCheck row={r}/>
+        <div className="actions">
+          <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>
+          {r.delivery==="saved" && r.state==="linked" &&
+            <button className="secondary" disabled={!!busy} onClick={()=>cancel(r)}>Cancelar envio</button>}
+        </div>
+      </article>))}</div>}
+    <Pager n={more?50:0} page={offset} setPage={skip}/>
+  </section>;
+}
+
+export function SavedDetails({id, onChange, close}) {
+  const [r,set]=useState(null);
+  const [error,fail]=useState("");
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    api("personal-messages/"+id).then(row=>{if(active)set(row);})
+      .catch(e=>{if(active)fail(e.message);});
+    return ()=>{active=false};
+  },[id]);
+  async function cancel(){
+    if(!window.confirm("Cancelar o envio de "+r.name+" para "+r.group_name+" às "+time(r.scheduled)+"?"))return;
+    setBusy(true);
+    try{
+      await api("personal-messages/"+id+"/cancel",{});
+      close();onChange("Mensagem cancelada.");
+    }catch(e){fail(e.message);setBusy(false);}
+  }
+  if(!r)return <p>{error||"Carregando…"}</p>;
+  return <div className="flow">
+    <div className="line identity"><Person row={r}/><BookingStatus row={r}/></div>
+    <SessionCheck row={r}/>
+    <div className="summary">
+      <div className="line"><span>Visita</span><b>{full(r.scheduled)} às {time(r.scheduled)} · Brasília</b></div>
+      <GroupDetails row={r}/>
+      <div className="line"><span>Envio</span><b>Servidor</b></div>
+      <div className="line"><span>Tipo</span><b>{modes[r.mode]}</b></div>
+      {r.guide && <div className="line"><span>Gatilho</span><b>{r.trigger_text} · Guia {r.guide}</b></div>}
+      <div className="line"><span>Pagamento</span><b>Sem registro financeiro</b></div>
+      <details open><summary>Mensagem do cliente</summary><p className="wrap">{r.body}</p></details>
+    </div>
       {r.reason && <small>Resultado: {({session:"Sessão inválida",session_config:"Não foi possível abrir a sessão. Confira as credenciais e a SESSION_KEY do worker.",permission:"Grupo indisponível",late:"Horário expirado",not_processed:"O prazo terminou sem preparação confirmada pelo worker. Confira o deploy e os logs.",no_trigger:"Gatilho não recebido no prazo",network:"Falha ou confirmação de rede pendente",telegram_denied:"Envio recusado pelo Telegram",flood_wait:"Limite do Telegram"})[r.reason]||r.reason}</small>}
       {(r.prepared_at||r.triggered_at||r.attempted_at||r.confirmed_at)&&<div className="delivery-trace">
         {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Tentativa"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=><div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>)}
@@ -295,8 +318,7 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
         {r.dispatch_ms!=null&&<div><span>Gatilho → tentativa local</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
         {r.telegram_ms!=null&&<div><span>Resposta do Telegram</span><b>{r.telegram_ms.toFixed(2)} ms</b></div>}
       </div>}
-      {r.state==="linked"&&<button className="secondary" disabled={!!busy} onClick={()=>cancel(r)}>Cancelar envio</button>}
-    </article>)}</div>}
-    <Pager n={all.length>(offset+1)*50?50:0} page={offset} setPage={skip}/>
-  </section>;
+    <ErrorText msg={error}/>
+    {r.state==="linked" && <button className="secondary" disabled={busy} onClick={cancel}>Cancelar envio</button>}
+  </div>;
 }

@@ -55,7 +55,7 @@ import {
 } from "./common";
 import { ClientForm, Details, Login, New } from "./forms";
 import { PublicIntake, IntakeRequests } from "./intake";
-import { AddSession, AccountSessions, ProgramMessage, ScheduledMessages } from "./personal";
+import { AddSession, AccountSessions, ProgramMessage, ScheduledMessages, SavedDetails } from "./personal";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
 import "./msgflow.css";
@@ -593,25 +593,15 @@ function Dashboard() {
               : page === 2 && !status
                 ? "programadas"
                 : status,
-          offset: page === 2 ? 0 : offset * 50,
+          offset: offset * 50,
+          finance: page === 5,
         });
         const [result, list] = await Promise.all([
           api("panel?" + parameters),
           page === 3 ? api("customers?" + parameters) : Promise.resolve([]),
         ]);
         if (active) {
-          if (page === 2) {
-            // Obter o prefixo necessário antes de mesclar e paginar as duas fontes.
-            const bookings = [...result.rows];
-            while (active && bookings.length && bookings.length % 50 === 0 && bookings.length <= (offset + 1) * 50) {
-              parameters.set("offset", bookings.length);
-              const more = await api("panel?" + parameters);
-              bookings.push(...more.rows);
-              if (more.rows.length < 50) break;
-            }
-            if (!active) return;
-            result.scheduledRows = bookings;
-          }
+          if (page === 2) result.scheduledRows = result.rows;
           if (page === 4) { result.sessionRows = result.rows; result.rows = []; }
           load(result);
           people(list);
@@ -622,7 +612,7 @@ function Dashboard() {
       }
     }
     const t = setTimeout(get, q ? 200 : 0),
-      interval = setInterval(get, 15000);
+      interval = setInterval(get, page === 2 ? 5000 : 15000);
     return () => {
       active = false;
       clearTimeout(t);
@@ -640,7 +630,7 @@ function Dashboard() {
   }
   function open(r) {
     dialog(
-      page === 3 ? { type: "person", row: r } : { type: "details", id: r.id },
+      page === 3 ? { type: "person", row: r } : { type: r.delivery==="saved" ? "savedDetails" : "details", id: r.id },
     );
   }
   function created(r) {
@@ -701,6 +691,7 @@ function Dashboard() {
     new: "Novo agendamento",
     add: "Novo cliente",
     details: "Dados do agendamento",
+    savedDetails: "Dados do agendamento",
     person: "Dados do cliente",
     alerts: "Central de avisos",
     profile: "Administração",
@@ -926,7 +917,7 @@ function Dashboard() {
             <IntakeRequests demo={data.demo} version={version} onChange={changed} openBooking={id=>dialog({type:"details",id})}/>
           ) : page === 2 ? (
             <ScheduledMessages bookings={data.scheduledRows} version={version} onChange={changed}
-              {...{open, day, end, q, status, offset, skip}} now={data.now}>
+              {...{open, offset, skip}} more={data.has_more}>
               <Filters
                 {...{
                   page,
@@ -957,7 +948,7 @@ function Dashboard() {
                 }}
               />
               <Table page={page} rows={rows} open={open} period={period} />
-              <Pager n={rows.length} page={offset} setPage={skip} />
+              <Pager n={page===3?rows.length:data.has_more?50:0} page={offset} setPage={skip} />
             </section>
           )}
         </div>
@@ -990,6 +981,7 @@ function Dashboard() {
               done={created}
             />
           )}
+          {modal.type === "savedDetails" && <SavedDetails id={modal.id} onChange={changed} close={close}/>}
           {modal.type === "details" && (
             <Details
               id={modal.id}

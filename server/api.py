@@ -228,7 +228,10 @@ async def customers(q: str = "", offset: int = 0, c=Depends(admin)):
         dict(r)
         for r in await c.fetch(
             """select c.id,c.name,c.phone,count(b.id) as total,
-    max(b.scheduled) as last from customers c left join bookings b on b.customer=c.id
+    max(b.scheduled) as last from customers c left join (
+        select id,customer,scheduled from bookings
+        union all select id,customer,scheduled from personal_messages
+    ) b on b.customer=c.id
     where c.name ilike '%'||$1||'%' or c.phone like '%'||$1||'%'
     group by c.id order by c.name,c.id limit 50 offset $2""",
             q[:100],
@@ -290,6 +293,34 @@ ADMIN_JOIN = JOIN + """ LEFT JOIN intake_requests i ON i.id=b.intake_id
  AND (d.target_id=b.chat_id OR (b.chat_id IS NULL AND b.state IN ('sent','failed','uncertain','cancelled','expired','sending'))) """
 
 
+# Match the booking projection without exposing account credentials or inventing financial data.
+SAVED_FIELDS = """p.id,p.customer,c.name,c.phone,p.scheduled,p.created,NULL::timestamptz AS paid,
+p.state,NULL::int AS price,p.group_name,p.mode,'saved'::text AS delivery,
+NULL::timestamptz AS identity_at,p.trigger_text,p.guide,NULL::timestamptz AS pulse,
+p.finished,NULL::int AS position,NULL::int AS refund,NULL::timestamptz AS returned,p.reason,
+a.phone AS session_phone,NULL::timestamptz AS session_at,p.chat_id,NULL::uuid AS intake_id,
+NULL::text AS requested_group,p.group_name AS destination_name,p.chat_id::text AS destination_id,
+false AS online,h.status AS check_status,h.checked_at,(a.session_enc IS NOT NULL) AS has_session"""
+SAVED_JOIN = """ FROM personal_messages p JOIN telegram_accounts a ON a.id=p.account_id
+ JOIN customers c ON c.id=p.customer
+ LEFT JOIN session_checks h ON h.job=p.id AND h.revision=a.xmin::text """
+SAVED_TIMES = """,p.prepared_at,p.prepared_worker,p.triggered_at,p.attempted_at,p.confirmed_at,
+ p.dispatch_ms,p.telegram_ms"""
+BOOKING_TIMES = """,NULL::timestamptz AS prepared_at,NULL::uuid AS prepared_worker,
+ NULL::timestamptz AS triggered_at,NULL::timestamptz AS attempted_at,NULL::timestamptz AS confirmed_at,
+ NULL::double precision AS dispatch_ms,NULL::double precision AS telegram_ms"""
+SERVICES = """ (SELECT scheduled,state,price,paid,refund,returned FROM bookings
+ UNION ALL SELECT scheduled,state,NULL,NULL,NULL,NULL FROM personal_messages) AS services """
+
+
+@app.get("/api/personal-messages/{mid}")
+async def saved_details(mid: UUID, c=Depends(admin)):
+    row = await c.fetchrow("SELECT " + SAVED_FIELDS + SAVED_TIMES + ",p.body" + SAVED_JOIN +
+                           "WHERE p.id=$1", mid)
+    ensure(row, "Agendamento não encontrado.", 404)
+    return dict(row)
+
+
 async def expire(c):
     if DEMO:
         return
@@ -315,10 +346,13 @@ async def panel(
     status: str = "",
     upcoming_first: bool = False,
     offset: int = 0,
+    finance: bool = False,
     c=Depends(admin),
 ):
     ensure(0 <= (end - start).days <= 365, "Escolha um período de até um ano.", 422)
     await expire(c)
+    if not DEMO:
+        await delivery.expire_personal(c)
     lo = datetime.combine(start, datetime.min.time(), BRT)
     hi = datetime.combine(end + timedelta(days=1), datetime.min.time(), BRT)
     today = now().date()
@@ -343,9 +377,10 @@ async def panel(
             " ORDER BY a.connected_at DESC,a.id LIMIT 51 OFFSET $2", q[:100], first)
         if first:
             first = 0 if saved else max(0, first - await c.fetchval("SELECT count(*)"+match, q[:100]))
-    rows = [] if status == "saved" or len(saved) >= 51 else await c.fetch(
+    shared = not session_view and not finance
+    listing = (
         "select "
-        + FIELDS
+        + FIELDS + BOOKING_TIMES
         + ADMIN_JOIN
         + """where b.scheduled>=$1 and b.scheduled<$2
         and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%' or b.session_phone ilike '%'||$3||'%'
@@ -357,26 +392,33 @@ async def panel(
         when 'online' then b.delivery='local' and b.state='linked' and b.pulse>now()-interval '45 seconds'
         when 'sessions' then b.delivery!='manual' and b.state in ('form','ready','linked') when 'returned' then b.returned is not null when 'refund' then b.refund>0 and b.returned is null
         when 'paid' then b.paid is not null
-        when 'programadas' then b.state in ('ready','linked','sending') and b.scheduled>=now()
+        when 'programadas' then b.state='sending' OR (b.state in ('ready','linked') AND b.scheduled+CASE WHEN b.mode='clock' THEN $8::interval ELSE $9::interval END >now())
         else b.state=$4 end)
-        order by (case when $6::boolean then b.scheduled < now() else false end), b.scheduled,b.id limit $7 offset $5""",
-        lo,
-        hi,
-        q[:100],
-        status,
-        first,
-        upcoming_first,
-        51-len(saved) if session_view else 50,
+        """
+    )
+    if shared:
+        listing += " UNION ALL SELECT " + SAVED_FIELDS + SAVED_TIMES + SAVED_JOIN + """
+        WHERE p.scheduled >= $1 AND p.scheduled < $2
+          AND (c.name ILIKE '%'||$3||'%' OR c.phone LIKE '%'||$3||'%'
+               OR a.name ILIKE '%'||$3||'%' OR p.group_name ILIKE '%'||$3||'%'
+               OR p.chat_id::text ILIKE '%'||$3||'%' OR p.body ILIKE '%'||$3||'%')
+          AND ($4='' OR p.state=$4 OR ($4='programadas' AND p.state IN ('linked','sending')))
+        """
+    rows = [] if status == "saved" or len(saved) >= 51 else await c.fetch(
+        "SELECT * FROM (" + listing + """) AS jobs
+         ORDER BY (CASE WHEN $6::boolean THEN scheduled < now() ELSE false END),scheduled,id,delivery
+         LIMIT $7 OFFSET $5""",
+        lo,hi,q[:100],status,first,upcoming_first,51-len(saved),GRACE,WINDOW,
     )
     upcoming = await c.fetchrow(
-        "select "
-        + FIELDS
-        + ADMIN_JOIN
-        + """
+        "SELECT * FROM ((SELECT " + FIELDS + ADMIN_JOIN + """
         WHERE b.state='linked' and b.scheduled>=now() AND
         ((b.delivery='local' and b.pulse>now()-interval '45 seconds') or
         (b.delivery='managed' and b.chat_id is not null and b.session_enc is not null))
-        ORDER BY b.scheduled,b.id limit 1"""
+        ORDER BY b.scheduled,b.id LIMIT 1)
+        UNION ALL (SELECT """ + SAVED_FIELDS + SAVED_JOIN + """
+        WHERE p.state='linked' AND p.scheduled>=now() AND a.session_enc IS NOT NULL
+        ORDER BY p.scheduled,p.id LIMIT 1)) u ORDER BY scheduled,id LIMIT 1"""
     )
     counts = await c.fetchrow("""select (SELECT count(*) FROM telegram_accounts WHERE session_enc IS NOT NULL) as saved,
         count(*) filter(where delivery='local' and state='linked' and pulse>now()-interval '45 seconds') as online,
@@ -389,8 +431,9 @@ async def panel(
         coalesce(sum(price) filter(where state='unpaid'),0) as unpaid,
         coalesce(sum(refund) filter(where returned is null),0) as due,
         coalesce(sum(refund) filter(where returned is not null),0) as returned"""
+    service_table = " bookings " if finance else SERVICES
     totals = await c.fetchrow(
-        "select " + stats + " from bookings where scheduled>=$1 and scheduled<$2",
+        "select " + stats + " from " + service_table + " where scheduled>=$1 and scheduled<$2",
         lo,
         hi,
     )
@@ -398,7 +441,7 @@ async def panel(
         "select (scheduled at time zone 'America/Sao_Paulo')::date as day,"
         + stats
         + """
-        from bookings where scheduled>=$1 and scheduled<$2 group by 1 order by 1""",
+        from """ + service_table + " where scheduled>=$1 and scheduled<$2 group by 1 order by 1",
         lo - timedelta(days=8),
         hi + timedelta(days=7),
     )

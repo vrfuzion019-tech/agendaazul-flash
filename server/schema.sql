@@ -218,3 +218,33 @@ INSERT INTO booking_destinations(booking,target_id,title)
 SELECT b.id,b.chat_id,NULL FROM bookings b
 WHERE b.delivery='managed' AND b.chat_id<0 AND b.state IN ('linked','sending')
 ON CONFLICT (booking) DO NOTHING;
+
+-- One customer per telephone. A saved-session send keeps its original job ID
+-- and its own queue. Never copy a send into bookings or create a payment.
+ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS customer uuid REFERENCES customers(id);
+CREATE INDEX IF NOT EXISTS personal_customer_date ON personal_messages(customer,scheduled);
+
+CREATE OR REPLACE FUNCTION link_saved_customer() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    tel text;
+    display_name text;
+BEGIN
+    SELECT phone,coalesce(nullif(trim(name),''),phone)
+    INTO STRICT tel,display_name FROM telegram_accounts WHERE id=NEW.account_id;
+    INSERT INTO customers(name,phone) VALUES(display_name,tel) ON CONFLICT(phone) DO NOTHING;
+    SELECT id INTO STRICT NEW.customer FROM customers WHERE phone=tel;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS personal_customer_link ON personal_messages;
+CREATE TRIGGER personal_customer_link BEFORE INSERT ON personal_messages
+FOR EACH ROW EXECUTE FUNCTION link_saved_customer();
+
+INSERT INTO customers(name,phone)
+SELECT DISTINCT ON (a.phone) coalesce(nullif(trim(a.name),''),a.phone),a.phone
+FROM telegram_accounts a JOIN personal_messages p ON p.account_id=a.id
+WHERE p.customer IS NULL ORDER BY a.phone,a.connected_at DESC,a.id
+ON CONFLICT(phone) DO NOTHING;
+UPDATE personal_messages p SET customer=c.id
+FROM telegram_accounts a JOIN customers c ON c.phone=a.phone
+WHERE p.account_id=a.id AND p.customer IS NULL;

@@ -72,16 +72,16 @@ export function destinationLabel(r) {
 export function GroupDetails({row:r}) {
   const id = r.destination_id || r.chat_id;
   return <>
-    {r.delivery === "managed" && <div className="destination-detail">
+    {["managed","saved"].includes(r.delivery) && <div className="destination-detail">
       <span>Grupo de destino no Telegram</span>
       <strong>{r.destination_name || (id ? "Nome não confirmado" : destinationLabel(r))}</strong>
       {id && <small>ID do grupo · {id}</small>}
       {id && !r.destination_name && r.state === "linked" &&
         <small>Use “Verificar sessão” antes da preparação para consultar o nome.</small>}
     </div>}
-    <div className="line requested-detail">
+    {r.delivery!=="saved" && <div className="line requested-detail">
       <span>{r.intake_id || r.consent ? "Grupo informado no formulário" : "Grupo informado no cadastro"}</span>
       <b>{r.requested_group || r.group_name || "Não informado"}</b>
-    </div>
+    </div>}
   </>;
 }

@@ -13,7 +13,7 @@ A pasta Magnata-Telegramas contém os arquivos da raiz do projeto. Mantenha os n
 3. Confirme o código recebido no Telegram/SMS. Se a conta tiver verificação em duas etapas, digite sua senha 2FA (não é o PIN local do aplicativo).
 4. A conexão fica salva no PostgreSQL, cifrada com SESSION_KEY. A janela para programar a mensagem aparece automaticamente após o login.
 5. Escolha um grupo real listado pela sua conta, data e hora de Brasília, modalidade (Aberto sem OK / Aberto com OK / Fechado) e texto da mensagem. Para Aberto com OK, informe o ID numérico do remetente autorizado e texto de autorização.
-6. Clique em **Agendar envio**. A fila pessoal aparece em **Programadas**, sem afetar clientes, valores ou pagamentos.
+6. Clique em **Agendar envio**. A reserva aparece em **Agendamentos**, **Programadas**, **Visão geral** e no histórico em **Clientes**. O telefone da conta identifica a cliente. Esse fluxo não registra pagamentos.
 7. Para outro envio, entre em **Sessões → Programar mensagem** na conta salva. Atualize os grupos se necessário.
 8. Para cancelar um envio pendente, use o botão na lista. Para remover a conta, clique em **Remover** (apaga a sessão local e cancela os pendentes). Para encerrar a autorização também no Telegram, acesse Configurações → Dispositivos no aplicativo Telegram.
 
@@ -185,8 +185,7 @@ exclusivo para grupos do Telegram e não solicita códigos, senhas ou Pix.
 4. Após conferir o Pix, confirme o recebimento na reserva. Os dados do formulário
    são preservados, e a sessão Telegram ainda deve ser vinculada separadamente,
    com autorização do titular. O formulário por si só não vincula contas nem dispara mensagens.
-5. A fila pessoal e o motor FLASH permanecem separados do recebimento do formulário
-   e continuam funcionando conforme a versão anterior.
+5. A agenda exibe os pedidos aprovados e os envios por sessão salva. Os detalhes de cada envio mostram os dados disponíveis para aquele atendimento.
 
 Os preços já definidos no Magnata Telegramas são usados por data. O valor exibido
 durante o preenchimento é estimado e o servidor calcula o total ao receber o pedido.
