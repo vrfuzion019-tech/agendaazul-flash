@@ -64,6 +64,7 @@ async def report(
     outcome: str,
     reason: str | None = None,
     revision: str | None = None,
+    metrics: dict | None = None,
 ) -> None:
     async with pool.acquire() as c:
         async with c.transaction():
@@ -79,6 +80,23 @@ async def report(
                 revision,
             )
             if row:
+                m = metrics or {}
+                # Trace lives off the bookings row (xmin guard) and is written after
+                # the send, never on the critical dispatch path.
+                await c.execute(
+                    """INSERT INTO booking_preparation(booking,triggered_at,attempted_at,confirmed_at,dispatch_ms,telegram_ms)
+                       VALUES($1,$2,$3,$4,$5,$6)
+                       ON CONFLICT (booking) DO UPDATE SET
+                         triggered_at=excluded.triggered_at,attempted_at=excluded.attempted_at,
+                         confirmed_at=excluded.confirmed_at,dispatch_ms=excluded.dispatch_ms,
+                         telegram_ms=excluded.telegram_ms""",
+                    bid,
+                    m.get("triggered_at"),
+                    m.get("attempted_at"),
+                    m.get("confirmed_at"),
+                    m.get("dispatch_ms"),
+                    m.get("telegram_ms"),
+                )
                 await c.execute(
                     "INSERT INTO events(booking, action) VALUES ($1, $2)",
                     bid,
@@ -323,7 +341,7 @@ async def run_one(
 
         async def report_fn(pool, bid, outcome, reason=None):
             await report(
-                pool, bid, outcome, reason, None if claimed else rule["revision"]
+                pool, bid, outcome, reason, None if claimed else rule["revision"], metrics
             )
 
     metrics = metrics if metrics is not None else {}
@@ -805,12 +823,34 @@ async def worker() -> None:
                                 revisions.pop(bid, None)
                                 old.cancel()
                                 await asyncio.gather(old, return_exceptions=True)
+                                async with pool.acquire() as c:
+                                    await c.execute(
+                                        "DELETE FROM booking_preparation WHERE booking=$1",
+                                        bid,
+                                    )
                     due = await fetch_due(pool) if len(tasks) < MAX_CONCURRENT else []
                     for rule in due:
                         bid = rule["id"]
                         if bid not in tasks and len(tasks) < MAX_CONCURRENT:
                             revisions[bid] = rule["revision"]
-                            tasks[bid] = asyncio.create_task(run_one(pool, rule))
+                            metrics = {}
+
+                            async def booking_ready(_bid=bid, _m=metrics):
+                                async with pool.acquire() as c:
+                                    await c.execute(
+                                        """INSERT INTO booking_preparation(booking,prepared_at,prepared_worker)
+                                           VALUES($1,$2,$3)
+                                           ON CONFLICT (booking) DO UPDATE SET
+                                             prepared_at=excluded.prepared_at,
+                                             prepared_worker=excluded.prepared_worker""",
+                                        _bid,
+                                        _m.get("prepared_at"),
+                                        worker_id if _m.get("prepared_at") else None,
+                                    )
+
+                            tasks[bid] = asyncio.create_task(
+                                run_one(pool, rule, ready_fn=booking_ready, metrics=metrics)
+                            )
                 except Exception as e:
                     print(
                         f"Erro ao buscar fila de reservas: {error_code(e)}", flush=True

@@ -219,6 +219,19 @@ SELECT b.id,b.chat_id,NULL FROM bookings b
 WHERE b.delivery='managed' AND b.chat_id<0 AND b.state IN ('linked','sending')
 ON CONFLICT (booking) DO NOTHING;
 
+-- Preparation signal for managed bookings. Kept off the bookings row so a status
+-- write never bumps xmin and trips the edit-detection revision guard.
+CREATE TABLE IF NOT EXISTS booking_preparation (
+  booking uuid PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+  prepared_at timestamptz,
+  prepared_worker uuid
+);
+ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS triggered_at timestamptz;
+ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS attempted_at timestamptz;
+ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
+ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS dispatch_ms double precision;
+ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS telegram_ms double precision;
+
 -- One customer per telephone. A saved-session send keeps its original job ID
 -- and its own queue. Never copy a send into bookings or create a payment.
 ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS customer uuid REFERENCES customers(id);

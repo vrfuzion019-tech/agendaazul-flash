@@ -290,7 +290,8 @@ coalesce(b.state='linked' AND b.pulse>now()-interval '45 seconds',false) as onli
 JOIN = " FROM bookings b JOIN customers c ON b.customer=c.id "
 ADMIN_JOIN = JOIN + """ LEFT JOIN intake_requests i ON i.id=b.intake_id
  LEFT JOIN booking_destinations d ON d.booking=b.id AND b.delivery='managed'
- AND (d.target_id=b.chat_id OR (b.chat_id IS NULL AND b.state IN ('sent','failed','uncertain','cancelled','expired','sending'))) """
+ AND (d.target_id=b.chat_id OR (b.chat_id IS NULL AND b.state IN ('sent','failed','uncertain','cancelled','expired','sending')))
+ LEFT JOIN booking_preparation bp ON bp.booking=b.id """
 
 
 # Match the booking projection without exposing account credentials or inventing financial data.
@@ -306,9 +307,8 @@ SAVED_JOIN = """ FROM personal_messages p JOIN telegram_accounts a ON a.id=p.acc
  LEFT JOIN session_checks h ON h.job=p.id AND h.revision=a.xmin::text """
 SAVED_TIMES = """,p.prepared_at,p.prepared_worker,p.triggered_at,p.attempted_at,p.confirmed_at,
  p.dispatch_ms,p.telegram_ms"""
-BOOKING_TIMES = """,NULL::timestamptz AS prepared_at,NULL::uuid AS prepared_worker,
- NULL::timestamptz AS triggered_at,NULL::timestamptz AS attempted_at,NULL::timestamptz AS confirmed_at,
- NULL::double precision AS dispatch_ms,NULL::double precision AS telegram_ms"""
+BOOKING_TIMES = """,bp.prepared_at,bp.prepared_worker,
+ bp.triggered_at,bp.attempted_at,bp.confirmed_at,bp.dispatch_ms,bp.telegram_ms"""
 SERVICES = """ (SELECT scheduled,state,price,paid,refund,returned FROM bookings
  UNION ALL SELECT scheduled,state,NULL,NULL,NULL,NULL FROM personal_messages) AS services """
 
@@ -465,6 +465,7 @@ async def get_booking(bid: UUID, c=Depends(admin)):
     r = await c.fetchrow(
         "select "
         + FIELDS
+        + BOOKING_TIMES
         + ",b.body,b.consent,b.claimed,b.visitor_name,b.whatsapp,b.unit_name"
         + ADMIN_JOIN
         + "where b.id=$1",

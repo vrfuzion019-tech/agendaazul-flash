@@ -7,6 +7,7 @@ import {
   CopyText,
   dateKey,
   ErrorText,
+  fmt,
   Logo,
   money,
   modes,
@@ -490,6 +491,16 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
           </details>
         )}
       </div>
+      {(r.prepared_at||r.triggered_at||r.attempted_at||r.confirmed_at)&&(
+        <div className="delivery-trace">
+          {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Tentativa"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=>(
+            <div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>
+          ))}
+          {r.mode==="clock"&&r.attempted_at&&<div><span>Horário → tentativa</span><b>{Math.max(0,new Date(r.attempted_at)-new Date(r.scheduled))} ms</b></div>}
+          {r.dispatch_ms!=null&&<div><span>Gatilho → tentativa local</span><b>{r.dispatch_ms.toFixed(2)} ms</b></div>}
+          {r.telegram_ms!=null&&<div><span>Resposta do Telegram</span><b>{r.telegram_ms.toFixed(2)} ms</b></div>}
+        </div>
+      )}
       {["unpaid", "form", "ready", "linked"].includes(r.state) && (
         <div className="flow quote">
           {!editing ? (
