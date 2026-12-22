@@ -467,6 +467,7 @@ async def get_booking(bid: UUID, c=Depends(admin)):
         + FIELDS
         + BOOKING_TIMES
         + ",b.body,b.consent,b.claimed,b.visitor_name,b.whatsapp,b.unit_name"
+        + ",b.detected_position,b.position_checked_at,b.sent_message_id"
         + ADMIN_JOIN
         + "where b.id=$1",
         bid,
@@ -549,8 +550,7 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
         elif op in ("resolve_sent", "resolve_failed"):
             ensure(state == "uncertain")
             await c.execute(
-                """UPDATE bookings SET state=$2,finished=now(),session_enc=null,session_phone=null,
-                   session_at=null,chat_id=null,access_hash=null,agent_hash=null WHERE id=$1""", bid, op[8:]
+                """UPDATE bookings SET state=$2,finished=now(),agent_hash=null WHERE id=$1""", bid, op[8:]
             )
         elif op == "edit":
             # Edição de horário / mensagem / gatilho enquanto ainda não enviou
@@ -1041,6 +1041,30 @@ async def revoke_session(bid: UUID, c=Depends(admin)):
             await c.execute("DELETE FROM booking_destinations WHERE booking=$1", bid)
         await record(c, bid, "session_revoked")
     return {"ok": True, "state": row["state"]}
+
+
+@app.post("/api/bookings/{bid}/position/recheck")
+async def recheck_position_route(bid: UUID, c=Depends(admin)):
+    """Reconfere a posição da mensagem enviada usando a sessão retida (manual)."""
+    row = await c.fetchrow(
+        "SELECT state, sent_message_id, session_enc, chat_id FROM bookings WHERE id=$1", bid
+    )
+    ensure(row, "Agendamento não encontrado.", 404)
+    ensure(row["state"] == "sent", "A posição só pode ser conferida após o envio.")
+    ensure(row["sent_message_id"] is not None, "O envio ainda não registrou o ID da mensagem.")
+    ensure(
+        row["session_enc"] is not None and row["chat_id"] is not None,
+        "Sessão indisponível para reconferir. Vincule a conta novamente.",
+    )
+    from .agent import recheck_position
+
+    try:
+        position = await recheck_position(app.state.db, bid)
+    except Exception:
+        raise HTTPException(409, "Não foi possível reconferir a posição agora. Tente novamente em instantes.")
+    ensure(position is not None, "Não foi possível contar as mensagens do grupo.")
+    await record(c, bid, "position_rechecked")
+    return {"ok": True, "position": position}
 
 
 

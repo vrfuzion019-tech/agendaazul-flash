@@ -200,12 +200,7 @@ CREATE TABLE IF NOT EXISTS session_checks (
     next_check timestamptz NOT NULL
 );
 
--- Finalized bookings must not retain temporary Telegram authorization.
-UPDATE bookings SET session_enc=NULL, session_phone=NULL, session_at=NULL,
-    chat_id=NULL, access_hash=NULL, agent_hash=NULL
-WHERE delivery='managed' AND state IN ('sent','failed','expired','cancelled','uncertain')
-  AND (session_enc IS NOT NULL OR session_phone IS NOT NULL OR session_at IS NOT NULL
-       OR access_hash IS NOT NULL OR agent_hash IS NOT NULL);
+-- A sessão permanece após o envio; a finalização é exclusivamente manual (revogar sessão).
 
 -- Admin-only destination snapshot, separate from the form and the send claim.
 CREATE TABLE IF NOT EXISTS booking_destinations (
@@ -231,6 +226,12 @@ ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS attempted_at timestampt
 ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
 ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS dispatch_ms double precision;
 ALTER TABLE booking_preparation ADD COLUMN IF NOT EXISTS telegram_ms double precision;
+
+-- Auto-detected queue position (suggestion only; the admin confirms the refund).
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS sent_message_id bigint;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS detected_position int CHECK (detected_position > 0);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS position_checked_at timestamptz;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS position_attempts int NOT NULL DEFAULT 0;
 
 -- One customer per telephone. A saved-session send keeps its original job ID
 -- and its own queue. Never copy a send into bookings or create a payment.

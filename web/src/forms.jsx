@@ -265,7 +265,7 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
     return api("bookings/" + id)
       .then((b) => {
         set(b);
-        position(b.position || "");
+        position(b.position || (b.detected_position ? String(b.detected_position) : ""));
         setEditBody(b.body || "");
         setEditGroup(b.group_name || "");
         setEditMode(b.mode || "clock");
@@ -330,6 +330,32 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
     }
     await act("edit", payload);
   }
+  async function revokeSession() {
+    if (!window.confirm("Remover a sessão do sistema? Um envio já iniciado pode ser concluído. Para encerrar o acesso no Telegram, use Dispositivos no aplicativo.")) return;
+    saving(true);
+    try {
+      const result = await api("bookings/" + id + "/session/revoke", {});
+      await get();
+      onChange(result.state === "sending" ? "Sessão removida. Já havia um envio em andamento. Confira o resultado antes de repetir." : "Sessão removida do sistema.");
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      saving(false);
+    }
+  }
+  async function recheckPosition() {
+    saving(true);
+    fail("");
+    try {
+      const result = await api("bookings/" + id + "/position/recheck", {});
+      await get();
+      onChange("Posição reconferida: " + result.position + ". Confira no grupo antes de salvar.");
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      saving(false);
+    }
+  }
   if (!r) return <p>{error || "Carregando…"}</p>;
   const link = key
     ? location.origin + location.pathname + "#cadastro/" + key
@@ -392,27 +418,19 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
               >
                 <RefreshCw /> Verificar sessão
               </button>
-              <button
-                className="ghost"
-                disabled={busy}
-                onClick={async () => {
-                  if (!window.confirm("Remover a sessão do sistema? Um envio já iniciado pode ser concluído. Para encerrar o acesso no Telegram, use Dispositivos no aplicativo.")) return;
-                  saving(true);
-                  try {
-                    const result = await api("bookings/" + id + "/session/revoke", {});
-                    await get();
-                    onChange(result.state === "sending" ? "Sessão removida. Já havia um envio em andamento. Confira o resultado antes de repetir." : "Sessão removida do sistema.");
-                  } catch (e) {
-                    fail(e.message);
-                  } finally {
-                    saving(false);
-                  }
-                }}
-              >
+              <button className="ghost" disabled={busy} onClick={revokeSession}>
                 Revogar sessão
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {(r.delivery === "managed" || !r.delivery) && r.session_phone && !["ready", "linked"].includes(r.state) && (
+        <div className="line">
+          <span>Sessão</span>
+          <b>{r.session_phone} · sessão mantida</b>
+          <button className="ghost" disabled={busy} onClick={revokeSession}>Revogar sessão</button>
         </div>
       )}
 
@@ -681,6 +699,18 @@ export function Details({ id, formKey, onChange, close, initialEdit=false }) {
                 Use a ordem das mensagens no grupo. Desconsidere o caderno da
                 guia.
               </small>
+              {r.detected_position && !r.position && (
+                <small className="quote">
+                  Posição detectada automaticamente: <b>{r.detected_position}</b>
+                  {r.position_checked_at ? " · " + fmt(r.position_checked_at,{hour:"2-digit",minute:"2-digit"}) : ""}.
+                  Contada 1 minuto após o envio, entre todas as mensagens do grupo a partir do gatilho. Confira no grupo antes de salvar.
+                </small>
+              )}
+              {r.sent_message_id && r.has_session && (
+                <button type="button" className="ghost" disabled={busy} onClick={recheckPosition}>
+                  <RefreshCw /> Reconferir posição
+                </button>
+              )}
               {pos > 0 && (
                 <div className="line">
                   <b>Devolução calculada</b>

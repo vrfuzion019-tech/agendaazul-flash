@@ -33,6 +33,15 @@ POLL = min(3.0, max(0.25, float(os.getenv("WORKER_POLL", "0.5"))))
 PRECONNECT = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")))
 MAX_CONCURRENT = max(1, int(os.getenv("WORKER_MAX", "40")))
 PERSONAL_MAX = min(MAX_CONCURRENT, 4)
+POSITION_DELAY = min(300.0, max(5.0, float(os.getenv("POSITION_DELAY_SECONDS", "60"))))
+POSITION_CAP = 5000
+# A sessão fica retida após o envio, então a posição pode ser (re)conferida depois.
+# A varredura só age depois que o caminho rápido teve sua chance, e recua em falha.
+POSITION_RECOVER_MARGIN = 60
+POSITION_RETRY_SECONDS = 60
+POSITION_MAX_ATTEMPTS = 6
+POSITION_SWEEP_SECONDS = 30
+POSITION_BATCH = 5
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -66,21 +75,23 @@ async def report(
     revision: str | None = None,
     metrics: dict | None = None,
 ) -> None:
+    m = metrics or {}
     async with pool.acquire() as c:
         async with c.transaction():
+            # A sessão é mantida após o envio; a finalização é exclusivamente manual.
+            # O ID da mensagem é gravado já no envio para a posição poder ser recuperada.
             row = await c.fetchrow(
-                """UPDATE bookings SET state=$2, reason=$3, finished=now(),
-                   session_enc=null, session_phone=null, session_at=null,
-                   chat_id=null, access_hash=null, agent_hash=null
+                """UPDATE bookings SET state=$2, reason=$3, finished=now(), agent_hash=null,
+                   sent_message_id=coalesce($5::bigint, sent_message_id)
                  WHERE id=$1 AND (($4::text IS NULL AND state IN ('linked','sending')) OR (state='linked' AND xmin::text=$4))
                  RETURNING id""",
                 bid,
                 outcome,
                 reason,
                 revision,
+                m.get("message_id"),
             )
             if row:
-                m = metrics or {}
                 # Trace lives off the bookings row (xmin guard) and is written after
                 # the send, never on the critical dispatch path.
                 await c.execute(
@@ -326,11 +337,14 @@ async def run_one(
     report_fn=report,
     ready_fn=None,
     metrics=None,
+    position_fn=None,
 ) -> None:
     bid = rule["id"]
     deadline = rule["scheduled"] + (GRACE if rule["mode"] == "clock" else WINDOW)
     client: TelegramClient | None = None
     claimed = False
+    handed_off = False
+    message_id = None
     snapshot = None
     # Bind the prebuilt Telegram request to the exact PostgreSQL row version.
     # An edit invalidates that version before an old task can claim or fail it.
@@ -461,10 +475,16 @@ async def run_one(
             metrics["attempted_at"] = now()
             attempt_ns = time.perf_counter_ns()
             metrics["dispatch_ms"] = (attempt_ns - trigger_ns) / 1_000_000
-            await client(request)
+            result = await client(request)
+            message_id = sent_message_id(result)
+            metrics["message_id"] = message_id
             metrics["telegram_ms"] = (time.perf_counter_ns() - attempt_ns) / 1_000_000
             metrics["confirmed_at"] = now()
         await report_fn(pool, bid, "sent")
+        if position_fn and message_id is not None:
+            # Post-send queue-position analysis reuses this live connection; ownership
+            # of the client transfers to the delayed task, which closes it afterwards.
+            handed_off = bool(await position_fn(client, rule, message_id, metrics))
         print(
             f"FLASH confirmado {bid} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
             flush=True,
@@ -495,10 +515,159 @@ async def run_one(
         print(f"Erro no envio {bid}: {type(e).__name__}", flush=True)
         await report_fn(pool, bid, "uncertain" if claimed else "failed", "network")
     finally:
-        if client:
+        if client and not handed_off:
             await preflight.close(client)
         if snapshot is not None:
             await snapshot
+
+
+def sent_message_id(result) -> int | None:
+    """Extract the new message id from a SendMessageRequest reply (chat or channel)."""
+    if isinstance(result, types.UpdateShortSentMessage):
+        return result.id
+    for update in getattr(result, "updates", None) or []:
+        if isinstance(update, types.UpdateMessageID):
+            return update.id
+        message = getattr(update, "message", None)
+        if message is not None and getattr(message, "id", None):
+            return message.id
+    return None
+
+
+async def count_position(client, target, message_id, trigger_at) -> int:
+    """Ordinal da mensagem entre todas as do grupo a partir do gatilho (inclusive).
+    Descendente a partir da própria mensagem, parando na fronteira do gatilho."""
+    position = 0
+    async for message in client.iter_messages(
+        target, offset_id=message_id + 1, limit=POSITION_CAP
+    ):
+        if message.date and message.date < trigger_at:
+            break
+        position += 1
+    return position
+
+
+async def record_position(pool, bid, message_id, position) -> None:
+    async with pool.acquire() as c:
+        await c.execute(
+            """UPDATE bookings SET sent_message_id=$2, detected_position=$3,
+               position_checked_at=now(), position_attempts=position_attempts+1
+               WHERE id=$1 AND state='sent'""",
+            bid,
+            message_id,
+            position or None,
+        )
+
+
+async def note_position_attempt(pool, bid) -> None:
+    """Marca uma tentativa falha para a varredura tentar de novo, sem martelar."""
+    async with pool.acquire() as c:
+        await c.execute(
+            """UPDATE bookings SET position_checked_at=now(), position_attempts=position_attempts+1
+               WHERE id=$1 AND state='sent' AND detected_position IS NULL""",
+            bid,
+        )
+
+
+async def check_position(pool, client, rule, message_id, metrics) -> None:
+    """Caminho rápido: ~1 min após o envio, reusa a conexão viva do disparo.
+    Sugestão apenas; o admin confirma a devolução. Fora do caminho crítico."""
+    bid = rule["id"]
+    try:
+        await asyncio.sleep(POSITION_DELAY)
+        trigger_at = metrics.get("triggered_at") or rule["scheduled"]
+        async with asyncio.timeout(40):
+            position = await count_position(
+                client, resolve_target(rule), message_id, trigger_at
+            )
+        await record_position(pool, bid, message_id, position)
+        print(f"FLASH posição {bid} detectada={position}", flush=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            await note_position_attempt(pool, bid)
+        print(f"FLASH posição {bid} falhou={type(exc).__name__}", flush=True)
+    finally:
+        await preflight.close(client)
+
+
+async def recheck_position(pool, bid) -> int | None:
+    """(Re)confere a posição de uma reserva enviada usando a sessão retida.
+    Conexão própria, fora do caminho crítico do disparo. Usado pela varredura
+    de recuperação e pelo botão manual."""
+    async with pool.acquire() as c:
+        row = await c.fetchrow(
+            """SELECT b.id,b.session_enc,b.chat_id,b.access_hash,b.group_name,
+                      b.scheduled,b.sent_message_id,bp.triggered_at
+               FROM bookings b LEFT JOIN booking_preparation bp ON bp.booking=b.id
+               WHERE b.id=$1 AND b.state='sent' AND b.sent_message_id IS NOT NULL
+                 AND b.session_enc IS NOT NULL AND b.chat_id IS NOT NULL""",
+            bid,
+        )
+    if row is None:
+        return None
+    rule = dict(row)
+    rule["scheduled"] = row["scheduled"].astimezone(BRT)
+    trigger_at = row["triggered_at"] or rule["scheduled"]
+    client = telegram_client(decrypt_session(row["session_enc"]))
+    try:
+        async with asyncio.timeout(40):
+            await client.connect()
+            if not await client.get_me():
+                raise ValueError("Sessão indisponível para reconferir a posição.")
+            position = await count_position(
+                client, resolve_target(rule), row["sent_message_id"], trigger_at
+            )
+        await record_position(pool, bid, row["sent_message_id"], position)
+        print(f"FLASH posição {bid} reconferida={position}", flush=True)
+        return position
+    finally:
+        await preflight.close(client)
+
+
+async def recover_positions(pool, stop) -> None:
+    """Varredura: reconecta pela sessão retida para reservas enviadas cuja posição
+    não foi detectada (perdida em restart ou falha do caminho rápido)."""
+    while not stop.is_set():
+        try:
+            async with pool.acquire() as c:
+                rows = await c.fetch(
+                    """SELECT b.id FROM bookings b
+                       WHERE b.state='sent' AND b.sent_message_id IS NOT NULL
+                         AND b.detected_position IS NULL AND b.session_enc IS NOT NULL
+                         AND b.chat_id IS NOT NULL
+                         AND b.finished <= now()-make_interval(secs=>$1::double precision)
+                         AND b.finished > now()-interval '2 hours'
+                         AND (b.position_checked_at IS NULL
+                              OR b.position_checked_at <= now()-make_interval(secs=>$2::double precision))
+                         AND b.position_attempts < $3
+                       ORDER BY b.finished LIMIT $4""",
+                    float(POSITION_DELAY + POSITION_RECOVER_MARGIN),
+                    float(POSITION_RETRY_SECONDS),
+                    POSITION_MAX_ATTEMPTS,
+                    POSITION_BATCH,
+                )
+            for row in rows:
+                if stop.is_set():
+                    return
+                try:
+                    await recheck_position(pool, row["id"])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    with contextlib.suppress(Exception):
+                        await note_position_attempt(pool, row["id"])
+                    print(
+                        f"FLASH posição {row['id']} recuperação falhou={type(exc).__name__}",
+                        flush=True,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"FLASH varredura posição erro={type(exc).__name__}", flush=True)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), POSITION_SWEEP_SECONDS)
 
 
 async def fetch_due(pool: asyncpg.Pool) -> list[dict]:
@@ -689,9 +858,16 @@ async def worker() -> None:
     tasks: dict[UUID, asyncio.Task] = {}
     revisions = {}
     personal_tasks: dict[UUID, tuple[UUID, asyncio.Task]] = {}
+    position_tasks: set[asyncio.Task] = set()
     stop = asyncio.Event()
     wake = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    async def position_fn(client, rule, message_id, metrics):
+        task = asyncio.create_task(check_position(pool, client, rule, message_id, metrics))
+        position_tasks.add(task)
+        task.add_done_callback(position_tasks.discard)
+        return True
 
     def shutdown():
         stop.set()
@@ -703,6 +879,7 @@ async def worker() -> None:
 
     checks = None
     listener = None
+    positions = None
     last_heartbeat = -float("inf")
     last_sweep = -float("inf")
     last_booking_poll = -float("inf")
@@ -729,6 +906,8 @@ async def worker() -> None:
             )
         )
         print("FLASH precheck ativo: 65 e 15 minutos", flush=True)
+        positions = asyncio.create_task(recover_positions(pool, stop))
+        print("FLASH recuperação de posição ativa (sessão retida)", flush=True)
         while not stop.is_set():
             wake.clear()
             error = None
@@ -849,7 +1028,8 @@ async def worker() -> None:
                                     )
 
                             tasks[bid] = asyncio.create_task(
-                                run_one(pool, rule, ready_fn=booking_ready, metrics=metrics)
+                                run_one(pool, rule, ready_fn=booking_ready, metrics=metrics,
+                                        position_fn=position_fn)
                             )
                 except Exception as e:
                     print(
@@ -863,9 +1043,11 @@ async def worker() -> None:
         stop.set()
         if listener:
             listener.cancel()
-        all_tasks = list(tasks.values()) + [t for _, t in personal_tasks.values()]
+        all_tasks = list(tasks.values()) + [t for _, t in personal_tasks.values()] + list(position_tasks)
         if checks:
             all_tasks.append(checks)
+        if positions:
+            all_tasks.append(positions)
         for t in all_tasks:
             t.cancel()
         await asyncio.gather(

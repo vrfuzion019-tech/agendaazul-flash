@@ -2,7 +2,7 @@
 
 from .domain import GRACE, WINDOW
 
-BUILD = "magnata-4.2"
+BUILD = "magnata-4.4"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 
@@ -47,8 +47,7 @@ async def health(c):
 
 
 async def recover_claims(c):
-    await c.execute("""UPDATE bookings SET state='uncertain',agent_hash=null,finished=now(),reason='network',
-      session_enc=null, session_phone=null, session_at=null, chat_id=null, access_hash=null
+    await c.execute("""UPDATE bookings SET state='uncertain',agent_hash=null,finished=now(),reason='network'
       WHERE state='sending' and claimed<now()-interval '90 seconds'""")
 
 
