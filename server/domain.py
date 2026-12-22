@@ -40,7 +40,7 @@ def matches(rule, chat, sender, text, timestamp, has_media=False):
 
     Aceita:
     - texto exatamente igual ao trigger_text configurado, ou
-    - figurinha/imagem/mídia enviada pela guia (has_media=True),
+    - figurinha ou foto enviada pela guia (has_media=True),
     desde que venha do guide, no chat certo e a partir do horário programado.
     """
     if rule.get("mode") != "ok":

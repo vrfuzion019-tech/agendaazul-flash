@@ -190,3 +190,31 @@ CREATE TABLE IF NOT EXISTS intake_challenges (
   used boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS intake_challenges_client ON intake_challenges(client_hash,created);
+
+-- Kept separate: updating bookings would invalidate the worker's xmin claim.
+CREATE TABLE IF NOT EXISTS session_checks (
+    job uuid PRIMARY KEY,
+    revision text NOT NULL,
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    status text NOT NULL,
+    next_check timestamptz NOT NULL
+);
+
+-- Finalized bookings must not retain temporary Telegram authorization.
+UPDATE bookings SET session_enc=NULL, session_phone=NULL, session_at=NULL,
+    chat_id=NULL, access_hash=NULL, agent_hash=NULL
+WHERE delivery='managed' AND state IN ('sent','failed','expired','cancelled','uncertain')
+  AND (session_enc IS NOT NULL OR session_phone IS NOT NULL OR session_at IS NOT NULL
+       OR access_hash IS NOT NULL OR agent_hash IS NOT NULL);
+
+-- Admin-only destination snapshot, separate from the form and the send claim.
+CREATE TABLE IF NOT EXISTS booking_destinations (
+  booking uuid PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+  target_id bigint NOT NULL,
+  title text CHECK (length(trim(title)) > 0)
+);
+-- Preserve known IDs on upgrade. Never infer the title from customer input.
+INSERT INTO booking_destinations(booking,target_id,title)
+SELECT b.id,b.chat_id,NULL FROM bookings b
+WHERE b.delivery='managed' AND b.chat_id<0 AND b.state IN ('linked','sending')
+ON CONFLICT (booking) DO NOTHING;

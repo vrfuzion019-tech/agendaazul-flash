@@ -1,7 +1,8 @@
 """Shared delivery diagnostics and expiry. No Telegram credentials leave this layer."""
+
 from .domain import GRACE, WINDOW
 
-BUILD = "flash-3"
+BUILD = "magnata-4.1"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 
@@ -16,7 +17,8 @@ async def expire_personal(c):
            finished=now()
            WHERE state='linked'
            AND scheduled + CASE WHEN mode='clock' THEN $1::interval ELSE $2::interval END <= now()""",
-        GRACE, WINDOW,
+        GRACE,
+        WINDOW,
     )
     # A request may have reached Telegram even if the worker died after the claim.
     await c.execute(
@@ -31,11 +33,35 @@ async def health(c):
                   heartbeat_at > now()-make_interval(secs=>$1::double precision) AS fresh
            FROM delivery_worker_status
            ORDER BY (status='online' AND heartbeat_at > now()-make_interval(secs=>$1::double precision)) DESC,
-                    heartbeat_at DESC LIMIT 1""", float(STALE_SECONDS)
+                    heartbeat_at DESC LIMIT 1""",
+        float(STALE_SECONDS),
     )
     if row is None:
         return {"online": False, "status": "unseen", "expected_build": BUILD}
     data = dict(row)
-    data["online"] = bool(data["fresh"] and data["status"] == "online" and data["build"] == BUILD)
+    data["online"] = bool(
+        data["fresh"] and data["status"] == "online" and data["build"] == BUILD
+    )
     data["expected_build"] = BUILD
     return data
+
+
+async def recover_claims(c):
+    await c.execute("""UPDATE bookings SET state='uncertain',agent_hash=null,finished=now(),reason='network',
+      session_enc=null, session_phone=null, session_at=null, chat_id=null, access_hash=null
+      WHERE state='sending' and claimed<now()-interval '90 seconds'""")
+
+
+async def save_destination(c, bid, chat_id, name):
+    # No UPDATE on bookings. The send worker uses its xmin for claim validation.
+    return await c.fetchval(
+        """
+        INSERT INTO booking_destinations(booking,target_id,title)
+        SELECT id,chat_id,$3 FROM bookings
+        WHERE id=$1 AND chat_id=$2 AND state IN ('linked','sending') AND delivery='managed'
+        ON CONFLICT(booking) DO UPDATE SET target_id=excluded.target_id,title=excluded.title
+        RETURNING booking""",
+        bid,
+        chat_id,
+        name,
+    )

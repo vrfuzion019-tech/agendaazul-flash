@@ -369,7 +369,12 @@ async def test_flash_worker_end_to_end(service, monkeypatch):
 
     class Telegram:
         async def connect(self): pass
-        async def is_user_authorized(self): return True
+        @property
+        def disconnected(self):
+            import asyncio
+            return asyncio.get_running_loop().create_future()
+
+        async def get_me(self): return True
         async def get_entity(self, target):
             return types.Chat(id=17,title="Grupo teste",photo=types.ChatPhotoEmpty(),
                               participants_count=3,date=now(),version=1)
@@ -458,8 +463,6 @@ async def test_flash_worker_end_to_end(service, monkeypatch):
 
 async def test_public_intake_moderation_payment_and_privacy(service):
     """Public submit -> moderation -> unpaid bookings -> payment, without a Telegram session."""
-    from server.domain import BRT
-    from datetime import datetime
     from uuid import UUID
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app),
@@ -516,7 +519,7 @@ async def test_public_intake_moderation_payment_and_privacy(service):
         assert (await service.post("/api/bookings/"+bid,json={"action":"link"})).status_code==409
         if (api.ROOT.parent / "web" / "dist" / "index.html").exists():
             page=await public.get("/solicitar")
-            assert page.status_code==200 and "MsgFlow" in page.text
+            assert page.status_code==200 and "Magnata Telegramas" in page.text
 
         # Another request with the same client/time cannot overwrite those bookings.
         c2=(await public.get("/api/intake/challenge")).json()

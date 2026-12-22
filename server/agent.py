@@ -26,7 +26,7 @@ from telethon import TelegramClient, errors, events, types, utils, functions
 
 
 from .domain import BRT, GRACE, WINDOW, matches, now
-from . import delivery
+from . import delivery, preflight
 from .telelogin import decrypt_session, telegram_client
 
 POLL = min(3.0, max(0.25, float(os.getenv("WORKER_POLL", "0.5"))))
@@ -75,7 +75,8 @@ async def report(
                  RETURNING id""",
                 bid,
                 outcome,
-                reason, revision,
+                reason,
+                revision,
             )
             if row:
                 await c.execute(
@@ -93,7 +94,8 @@ async def claim(pool: asyncpg.Pool, bid: UUID, revision: str | None = None) -> b
                AND paid IS NOT NULL AND consent IS NOT NULL AND chat_id IS NOT NULL
                AND ($2::text IS NULL OR xmin::text=$2)
              RETURNING id""",
-            bid, revision,
+            bid,
+            revision,
         )
         return bool(row)
 
@@ -135,10 +137,12 @@ def opened(rights) -> bool:
 class Opening:
     def __init__(self, at: datetime):
         self.at = at
+        self.version = 0
         self.before: bool | None = None
         self.signal = asyncio.Event()
 
     def observe(self, is_open: bool, when: datetime, explicit: bool = False) -> None:
+        self.version += 1
         if (
             is_open
             and when >= self.at
@@ -151,15 +155,8 @@ class Opening:
 
 
 def _message_has_media(message) -> bool:
-    """Figurinha, imagem, vídeo ou documento contam como sinal de autorização."""
-    if getattr(message, "sticker", None):
-        return True
-    if getattr(message, "photo", None):
-        return True
-    doc = getattr(message, "document", None)
-    if doc is not None:
-        return True
-    return False
+    """Only Telegram-native photos and stickers are authorization signals."""
+    return bool(getattr(message, "sticker", None) or getattr(message, "photo", None))
 
 
 async def wait_clock(when: datetime) -> None:
@@ -190,7 +187,8 @@ async def default_rights(client, target):
         expected_id = target.chat_id
     else:
         raise ValueError("Grupo inválido.")
-    response = await client(request)
+    async with asyncio.timeout(12):
+        response = await client(request)
     for chat in response.chats:
         if chat.id == expected_id and isinstance(chat, (types.Chat, types.Channel)):
             return chat.default_banned_rights
@@ -221,6 +219,12 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
             if event.message.fwd_from:
                 return
             media = _message_has_media(event.message)
+            # Captions of unrelated attachments must not match an OK either.
+            if not media and (
+                getattr(event.message, "document", None)
+                or getattr(event.message, "media", None)
+            ):
+                return
             if matches(
                 rule,
                 event.chat_id,
@@ -237,7 +241,7 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
         return
 
     # closed: aguarda reabertura (não a abertura inicial para rascunhos)
-    door = Opening(when)
+    door = rule.get("_door") or Opening(when)
 
     @client.on(events.Raw(types.UpdateChatDefaultBannedRights))
     async def on_rights(update):
@@ -248,20 +252,23 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
     @client.on(events.Raw(types.UpdateChannel))
     async def on_channel(update):
         # Ignore unrelated channel updates. UpdateChannel alone isn't permission proof.
-        if not isinstance(target, types.InputPeerChannel) or update.channel_id != target.channel_id:
+        if (
+            not isinstance(target, types.InputPeerChannel)
+            or update.channel_id != target.channel_id
+        ):
             return
         try:
-            before = door.before
+            before = door.version
             rights = await default_rights(client, target)
-            if before == door.before:
+            if before == door.version:
                 door.observe(rights is None or opened(rights), now())
         except Exception:
             pass
 
     # Register event handlers first, establish the baseline immediately, then wait.
-    before = door.before
+    before = door.version
     rights = await default_rights(client, target)
-    if before == door.before:
+    if before == door.version:
         door.observe(rights is None or opened(rights), now())
     if ready:
         await ready()
@@ -269,42 +276,88 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
         # Event-driven first; bounded fallback if Telegram doesn't emit an update.
         delay = (when - now()).total_seconds()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(door.signal.wait(), min(delay, 30) if delay > 0 else 5)
+            await asyncio.wait_for(
+                door.signal.wait(), min(delay, 30) if delay > 0 else 5
+            )
         if not door.signal.is_set():
-            before = door.before
+            before = door.version
             rights = await default_rights(client, target)
-            if before == door.before:
+            if before == door.version:
                 door.observe(rights is None or opened(rights), now())
 
 
-async def run_one(pool: asyncpg.Pool, rule: dict, claim_fn=claim, report_fn=report,
-                  ready_fn=None, metrics=None) -> None:
+TRANSIENT = (OSError, errors.ServerError, errors.TimedOutError, errors.RpcCallFailError)
+
+
+def classify_check(exc):
+    if isinstance(exc, errors.FloodWaitError):
+        return "limit", exc.seconds
+    if isinstance(exc, errors.UnauthorizedError):
+        return "session", 0
+    if isinstance(exc, TRANSIENT):
+        return "network", 0
+    if isinstance(exc, (ValueError, KeyError, RuntimeError)):
+        return "config", 0
+    return "error", 0
+
+
+async def run_one(
+    pool: asyncpg.Pool,
+    rule: dict,
+    claim_fn=claim,
+    report_fn=report,
+    ready_fn=None,
+    metrics=None,
+) -> None:
     bid = rule["id"]
     deadline = rule["scheduled"] + (GRACE if rule["mode"] == "clock" else WINDOW)
     client: TelegramClient | None = None
     claimed = False
+    snapshot = None
     # Bind the prebuilt Telegram request to the exact PostgreSQL row version.
     # An edit invalidates that version before an old task can claim or fail it.
     if "revision" in rule and claim_fn is claim and report_fn is report:
+
         async def claim_fn(pool, bid):
-            return await claim(pool,bid,rule["revision"])
-        async def report_fn(pool,bid,outcome,reason=None):
-            await report(pool,bid,outcome,reason,None if claimed else rule["revision"])
+            return await claim(pool, bid, rule["revision"])
+
+        async def report_fn(pool, bid, outcome, reason=None):
+            await report(
+                pool, bid, outcome, reason, None if claimed else rule["revision"]
+            )
+
     metrics = metrics if metrics is not None else {}
     try:
         try:
             raw = decrypt_session(rule["session_enc"])
-            client = telegram_client(raw)
         except (ValueError, KeyError, RuntimeError):
             await report_fn(pool, bid, "failed", "session_config")
             return
-        async with asyncio.timeout(90):
-            await client.connect()
-            if not await client.is_user_authorized():
-                await report_fn(pool, bid, "failed", "session")
-                return
-            target = resolve_target(rule)
-            entity = await client.get_entity(target)
+        if now() >= deadline:
+            await report_fn(pool, bid, "failed", "late")
+            return
+        target = resolve_target(rule)
+        request = functions.messages.SendMessageRequest(
+            peer=target, message=rule["body"], no_webpage=True
+        )
+        if rule["mode"] == "closed":
+            # Keep the last confirmed closed state across reconnects of this task only.
+            rule = dict(rule, _door=Opening(rule["scheduled"]))
+
+        async def remember_group(title):
+            # Never block the listener or an in-flight send on display data.
+            try:
+                async with asyncio.timeout(3):
+                    await delivery.save_destination(pool, bid, rule["chat_id"], title)
+            except Exception as exc:
+                print(f"Grupo não atualizado {bid}: {type(exc).__name__}", flush=True)
+
+        async def prepare(conn):
+            nonlocal snapshot
+            await conn.connect()
+            if not await conn.get_me():
+                return "session"
+            entity = await conn.get_entity(target)
             if not (
                 isinstance(entity, types.Chat)
                 or (
@@ -313,29 +366,73 @@ async def run_one(pool: asyncpg.Pool, rule: dict, claim_fn=claim, report_fn=repo
                     and not entity.broadcast
                 )
             ):
-                await report_fn(pool, bid, "failed", "permission")
-                return
-            # Prepare the raw MTProto request now, not after the trigger. The random_id
-            # is generated once by Telethon and kept for transport retries.
-            request = functions.messages.SendMessageRequest(
-                peer=target, message=rule["body"], no_webpage=True
-            )
+                return "permission"
+            if (
+                getattr(entity, "left", False)
+                or utils.get_peer_id(entity) != rule["chat_id"]
+            ):
+                return "permission"
+            if rule.get("missing_destination") and snapshot is None and entity.title:
+                snapshot = asyncio.create_task(remember_group(entity.title))
+            return None
 
         async def mark_ready():
             metrics["prepared_at"] = now()
             if ready_fn:
                 await ready_fn()
-            print(f"FLASH preparado {bid} modo={rule['mode']} horario={rule['scheduled'].isoformat()}", flush=True)
+            print(
+                f"FLASH preparado {bid} modo={rule['mode']} horario={rule['scheduled'].isoformat()}",
+                flush=True,
+            )
 
-        if now() >= deadline:
-            await report_fn(pool, bid, "failed", "late")
-            return
-        async with asyncio.timeout(max(0.1, (deadline - now()).total_seconds())):
-            await wait_trigger(client, target, rule, ready=mark_ready)
+        retry_delay = 1
+        while True:
+            client, problem = await preflight.prepare_with_retry(
+                lambda: telegram_client(raw), prepare, deadline, TRANSIENT, bid
+            )
+            if problem:
+                await report_fn(pool, bid, "failed", problem)
+                return
+            try:
+                # Only exhaustion of the waiting window means "no trigger".
+                timer = asyncio.timeout(max(0, (deadline - now()).total_seconds()))
+                async with timer:
+                    await preflight.listen(
+                        client, wait_trigger(client, target, rule, ready=mark_ready)
+                    )
+                    if not client.is_connected():
+                        raise ConnectionError("desconectado")
+                break
+            except TRANSIENT:
+                if (
+                    timer.expired()
+                    and client.is_connected()
+                    and metrics.get("prepared_at")
+                ):
+                    await report_fn(
+                        pool,
+                        bid,
+                        "failed",
+                        "late" if rule["mode"] == "clock" else "no_trigger",
+                    )
+                    return
+                if now() >= deadline:
+                    raise
+                metrics.pop("prepared_at", None)
+                if ready_fn:
+                    await ready_fn()
+                await preflight.close(client)
+                client = None
+                print(f"FLASH restabelecendo escuta {bid}", flush=True)
+                await asyncio.sleep(
+                    min(retry_delay, max(0, (deadline - now()).total_seconds() / 3))
+                )
+                retry_delay = min(15, retry_delay * 2)
+
+        # From here onward the application never replays the request.
+        async with asyncio.timeout(min(60, max(0, (deadline - now()).total_seconds()))):
             trigger_ns = time.perf_counter_ns()
             metrics["triggered_at"] = now()
-            if not client.is_connected():
-                raise ConnectionError("desconectado")
             # Keep the atomic claim: a cancelled or already claimed job must never send.
             if not await claim_fn(pool, bid):
                 return
@@ -350,13 +447,18 @@ async def run_one(pool: asyncpg.Pool, rule: dict, claim_fn=claim, report_fn=repo
             metrics["telegram_ms"] = (time.perf_counter_ns() - attempt_ns) / 1_000_000
             metrics["confirmed_at"] = now()
         await report_fn(pool, bid, "sent")
-        print(f"FLASH confirmado {bid} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}", flush=True)
+        print(
+            f"FLASH confirmado {bid} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
+            flush=True,
+        )
     except asyncio.CancelledError:
         if claimed:
             # Unknown outcome after an interrupted request; never blindly replay.
             with contextlib.suppress(Exception):
                 await report_fn(pool, bid, "uncertain", "network")
         raise
+    except errors.UnauthorizedError:
+        await report_fn(pool, bid, "failed", "session")
     except errors.FloodWaitError:
         await report_fn(pool, bid, "failed", "flood_wait")
     except (errors.ServerError, errors.TimedOutError, errors.RpcCallFailError):
@@ -369,17 +471,16 @@ async def run_one(pool: asyncpg.Pool, rule: dict, claim_fn=claim, report_fn=repo
             pool,
             bid,
             "uncertain" if claimed else "failed",
-            "network" if claimed else "no_trigger",
+            "network",
         )
     except Exception as e:
         print(f"Erro no envio {bid}: {type(e).__name__}", flush=True)
         await report_fn(pool, bid, "uncertain" if claimed else "failed", "network")
     finally:
         if client:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+            await preflight.close(client)
+        if snapshot is not None:
+            await snapshot
 
 
 async def fetch_due(pool: asyncpg.Pool) -> list[dict]:
@@ -388,7 +489,9 @@ async def fetch_due(pool: asyncpg.Pool) -> list[dict]:
     async with pool.acquire() as c:
         rows = await c.fetch(
             """SELECT id, xmin::text AS revision, scheduled, mode, guide, trigger_text, body,
-                      session_enc, chat_id, access_hash, group_name
+                      session_enc, chat_id, access_hash, group_name,
+                      NOT EXISTS(SELECT 1 FROM booking_destinations d WHERE d.booking=bookings.id
+                         AND d.target_id=bookings.chat_id AND d.title IS NOT NULL) AS missing_destination
                FROM bookings
                WHERE delivery = 'managed'
                  AND state = 'linked'
@@ -415,68 +518,116 @@ async def personal_due(pool, sweep=True):
     horizon = now() + PRECONNECT + timedelta(minutes=2)
     async with pool.acquire() as c:
         if sweep:
+            await delivery.recover_claims(c)
             await delivery.expire_personal(c)
-        return await c.fetch("""SELECT p.id,p.account_id FROM personal_messages p
+        return await c.fetch(
+            """SELECT p.id,p.account_id FROM personal_messages p
             JOIN telegram_accounts a ON a.id=p.account_id
             WHERE p.state='linked' AND p.scheduled<=$1 AND a.session_enc IS NOT NULL
               AND p.scheduled + CASE WHEN p.mode='clock' THEN $2::interval ELSE $3::interval END > now()
-            ORDER BY p.scheduled LIMIT 40""", horizon, GRACE, WINDOW)
+            ORDER BY p.scheduled LIMIT 40""",
+            horizon,
+            GRACE,
+            WINDOW,
+        )
 
 
 async def run_personal(pool, mid, aid, worker_id=None):
     async with pool.acquire() as c:
         key = str(aid)
-        if not await c.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1::text,78142))", key):
+        if not await c.fetchval(
+            "SELECT pg_try_advisory_lock(hashtextextended($1::text,78142))", key
+        ):
             return
         try:
-            row = await c.fetchrow("""SELECT p.*,a.session_enc FROM personal_messages p
+            row = await c.fetchrow(
+                """SELECT p.*,a.session_enc FROM personal_messages p
                 JOIN telegram_accounts a ON a.id=p.account_id
-                WHERE p.id=$1 AND p.state='linked' AND a.session_enc IS NOT NULL""", mid)
+                WHERE p.id=$1 AND p.state='linked' AND a.session_enc IS NOT NULL""",
+                mid,
+            )
             if not row:
                 return
             metrics = {}
             print(f"FLASH fila recebida {mid}", flush=True)
 
             async def personal_ready():
-                await c.execute("""UPDATE personal_messages SET prepared_at=$2,prepared_worker=$3
-                    WHERE id=$1 AND state='linked'""", mid, metrics["prepared_at"], worker_id)
+                await c.execute(
+                    """UPDATE personal_messages SET prepared_at=$2,prepared_worker=$3
+                    WHERE id=$1 AND state='linked'""",
+                    mid,
+                    metrics.get("prepared_at"),
+                    worker_id if metrics.get("prepared_at") else None,
+                )
 
             async def personal_claim(_pool, bid):
-                return bool(await c.fetchval("""UPDATE personal_messages SET state='sending',
+                return bool(
+                    await c.fetchval(
+                        """UPDATE personal_messages SET state='sending',
                     claimed=now(),triggered_at=$2
-                    WHERE id=$1 AND state='linked' RETURNING id""", bid, metrics["triggered_at"]))
+                    WHERE id=$1 AND state='linked' RETURNING id""",
+                        bid,
+                        metrics["triggered_at"],
+                    )
+                )
 
             async def personal_report(_pool, bid, outcome, reason=None):
-                await c.execute("""UPDATE personal_messages SET state=$2,reason=$3,finished=now(),
+                await c.execute(
+                    """UPDATE personal_messages SET state=$2,reason=$3,finished=now(),
                     triggered_at=coalesce($4,triggered_at),attempted_at=$5,confirmed_at=$6,
                     dispatch_ms=$7,telegram_ms=$8
-                    WHERE id=$1 AND state IN ('linked','sending')""", bid, outcome, reason,
-                    metrics.get("triggered_at"), metrics.get("attempted_at"), metrics.get("confirmed_at"),
-                    metrics.get("dispatch_ms"), metrics.get("telegram_ms"))
+                    WHERE id=$1 AND state IN ('linked','sending')""",
+                    bid,
+                    outcome,
+                    reason,
+                    metrics.get("triggered_at"),
+                    metrics.get("attempted_at"),
+                    metrics.get("confirmed_at"),
+                    metrics.get("dispatch_ms"),
+                    metrics.get("telegram_ms"),
+                )
                 if outcome != "sent":
-                    print(f"FLASH resultado {bid} {outcome} motivo={reason}", flush=True)
+                    print(
+                        f"FLASH resultado {bid} {outcome} motivo={reason}", flush=True
+                    )
 
             rule = dict(row)
             rule["scheduled"] = row["scheduled"].astimezone(BRT)
-            await run_one(pool, rule, claim_fn=personal_claim, report_fn=personal_report,
-                          ready_fn=personal_ready, metrics=metrics)
+            await run_one(
+                pool,
+                rule,
+                claim_fn=personal_claim,
+                report_fn=personal_report,
+                ready_fn=personal_ready,
+                metrics=metrics,
+            )
         finally:
             with contextlib.suppress(Exception):
-                await c.execute("SELECT pg_advisory_unlock(hashtextextended($1::text,78142))", key)
+                await c.execute(
+                    "SELECT pg_advisory_unlock(hashtextextended($1::text,78142))", key
+                )
 
 
 def error_code(e):
     # Type plus SQLSTATE only -- no DSN, phone, message body or credentials.
-    return type(e).__name__ + (f" SQLSTATE={e.sqlstate}" if getattr(e, "sqlstate", None) else "")
+    return type(e).__name__ + (
+        f" SQLSTATE={e.sqlstate}" if getattr(e, "sqlstate", None) else ""
+    )
 
 
 async def publish(pool, worker_id, status, last_error=None, active=0):
     async with pool.acquire() as c:
-        await c.execute("""INSERT INTO delivery_worker_status(worker_id,build,status,last_error,active_personal)
+        await c.execute(
+            """INSERT INTO delivery_worker_status(worker_id,build,status,last_error,active_personal)
             VALUES($1,$2,$3,$4,$5) ON CONFLICT(worker_id) DO UPDATE SET
                 heartbeat_at=now(),status=excluded.status,last_error=excluded.last_error,
                 active_personal=excluded.active_personal,build=excluded.build""",
-                worker_id, delivery.BUILD, status, last_error, active)
+            worker_id,
+            delivery.BUILD,
+            status,
+            last_error,
+            active,
+        )
 
 
 async def queue_listener(stop, wake):
@@ -496,7 +647,10 @@ async def queue_listener(stop, wake):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"FLASH notificações indisponíveis; polling ativo ({error_code(e)}).", flush=True)
+            print(
+                f"FLASH notificações indisponíveis; polling ativo ({error_code(e)}).",
+                flush=True,
+            )
         finally:
             if conn is not None and not conn.is_closed():
                 with contextlib.suppress(Exception):
@@ -529,6 +683,7 @@ async def worker() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, shutdown)
 
+    checks = None
     listener = None
     last_heartbeat = -float("inf")
     last_sweep = -float("inf")
@@ -541,8 +696,21 @@ async def worker() -> None:
             await c.execute("SELECT pg_advisory_xact_lock(457009)")
             await c.execute(Path(__file__).with_name("schema.sql").read_text())
         await publish(pool, worker_id, "starting")
-        print(f"FLASH Worker de envio iniciado. build={delivery.BUILD} polling={POLL}s", flush=True)
+        print(
+            f"FLASH Worker de envio iniciado. build={delivery.BUILD} polling={POLL}s",
+            flush=True,
+        )
         listener = asyncio.create_task(queue_listener(stop, wake))
+        checks = asyncio.create_task(
+            preflight.monitor(
+                pool,
+                stop,
+                PRECONNECT + timedelta(minutes=2),
+                lambda token: telegram_client(decrypt_session(token)),
+                classify_check,
+            )
+        )
+        print("FLASH precheck ativo: 65 e 15 minutos", flush=True)
         while not stop.is_set():
             wake.clear()
             error = None
@@ -550,20 +718,29 @@ async def worker() -> None:
             for bid, t in list(tasks.items()):
                 if t.done():
                     if not t.cancelled() and t.exception():
-                        print(f"Falha isolada {bid}: {error_code(t.exception())}", flush=True)
+                        print(
+                            f"Falha isolada {bid}: {error_code(t.exception())}",
+                            flush=True,
+                        )
                     tasks.pop(bid, None)
-                    revisions.pop(bid,None)
+                    revisions.pop(bid, None)
             for mid, (aid, task) in list(personal_tasks.items()):
                 if task.done():
                     if not task.cancelled() and task.exception():
-                        print(f"FLASH falha na tarefa {mid}: {error_code(task.exception())}", flush=True)
+                        print(
+                            f"FLASH falha na tarefa {mid}: {error_code(task.exception())}",
+                            flush=True,
+                        )
                     personal_tasks.pop(mid, None)
 
             # Personal queue is independent of and processed before paid bookings.
             try:
                 if personal_tasks:
                     async with pool.acquire() as c:
-                        cancelled = await c.fetch("SELECT id FROM personal_messages WHERE id=ANY($1::uuid[]) AND state='cancelled'", list(personal_tasks))
+                        cancelled = await c.fetch(
+                            "SELECT id FROM personal_messages WHERE id=ANY($1::uuid[]) AND state='cancelled'",
+                            list(personal_tasks),
+                        )
                     for row in cancelled:
                         personal_tasks[row["id"]][1].cancel()
                 sweep = loop.time() - last_sweep >= 5
@@ -577,18 +754,35 @@ async def worker() -> None:
                             break
                         mid, aid = row["id"], row["account_id"]
                         if mid not in personal_tasks and aid not in active_accounts:
-                            personal_tasks[mid] = (aid, asyncio.create_task(run_personal(pool, mid, aid, worker_id)))
+                            personal_tasks[mid] = (
+                                aid,
+                                asyncio.create_task(
+                                    run_personal(pool, mid, aid, worker_id)
+                                ),
+                            )
                             active_accounts.add(aid)
             except Exception as e:
                 error = error_code(e)
                 if error != last_error:
                     print(f"FLASH erro fila pessoal: {error}", flush=True)
 
-            if loop.time() - last_heartbeat >= delivery.HEARTBEAT_SECONDS or error != last_error:
+            if (
+                loop.time() - last_heartbeat >= delivery.HEARTBEAT_SECONDS
+                or error != last_error
+            ):
                 try:
-                    await publish(pool, worker_id, "error" if error else "online", error, len(personal_tasks))
+                    await publish(
+                        pool,
+                        worker_id,
+                        "error" if error else "online",
+                        error,
+                        len(personal_tasks),
+                    )
                     if last_heartbeat == -float("inf") or error != last_error:
-                        print(f"FLASH heartbeat {'ERRO' if error else 'ONLINE'}; pessoais={len(personal_tasks)}", flush=True)
+                        print(
+                            f"FLASH heartbeat {'ERRO' if error else 'ONLINE'}; pessoais={len(personal_tasks)}",
+                            flush=True,
+                        )
                     last_heartbeat = loop.time()
                 except Exception as e:
                     print(f"FLASH erro heartbeat: {error_code(e)}", flush=True)
@@ -599,23 +793,28 @@ async def worker() -> None:
                 try:
                     if tasks:
                         async with pool.acquire() as c:
-                            changed = await c.fetch("""SELECT id,xmin::text AS revision FROM bookings
-                                WHERE id=ANY($1::uuid[]) AND state!='sending'""", list(tasks))
+                            changed = await c.fetch(
+                                """SELECT id,xmin::text AS revision FROM bookings
+                                WHERE id=ANY($1::uuid[]) AND state!='sending'""",
+                                list(tasks),
+                            )
                         for row in changed:
-                            bid=row["id"]
-                            if row["revision"]!=revisions[bid]:
-                                old=tasks.pop(bid)
-                                revisions.pop(bid,None)
+                            bid = row["id"]
+                            if row["revision"] != revisions[bid]:
+                                old = tasks.pop(bid)
+                                revisions.pop(bid, None)
                                 old.cancel()
-                                await asyncio.gather(old,return_exceptions=True)
-                    due = await fetch_due(pool) if len(tasks)<MAX_CONCURRENT else []
+                                await asyncio.gather(old, return_exceptions=True)
+                    due = await fetch_due(pool) if len(tasks) < MAX_CONCURRENT else []
                     for rule in due:
                         bid = rule["id"]
                         if bid not in tasks and len(tasks) < MAX_CONCURRENT:
-                            revisions[bid]=rule["revision"]
+                            revisions[bid] = rule["revision"]
                             tasks[bid] = asyncio.create_task(run_one(pool, rule))
                 except Exception as e:
-                    print(f"Erro ao buscar fila de reservas: {error_code(e)}", flush=True)
+                    print(
+                        f"Erro ao buscar fila de reservas: {error_code(e)}", flush=True
+                    )
 
             if not stop.is_set():
                 with contextlib.suppress(TimeoutError):
@@ -625,9 +824,13 @@ async def worker() -> None:
         if listener:
             listener.cancel()
         all_tasks = list(tasks.values()) + [t for _, t in personal_tasks.values()]
+        if checks:
+            all_tasks.append(checks)
         for t in all_tasks:
             t.cancel()
-        await asyncio.gather(*all_tasks, *([listener] if listener else []), return_exceptions=True)
+        await asyncio.gather(
+            *all_tasks, *([listener] if listener else []), return_exceptions=True
+        )
         with contextlib.suppress(Exception):
             await publish(pool, worker_id, "stopped")
         await pool.close()
@@ -639,11 +842,14 @@ def main() -> None:
     try:
         try:
             import uvloop
+
             asyncio.run(worker(), loop_factory=uvloop.new_event_loop)
         except ImportError:
             asyncio.run(worker())
     except Exception as e:
-        sys.exit(f"Falha no worker: {error_code(e)}. Verifique DATABASE_URL, TG_API_ID, TG_API_HASH e SESSION_KEY.")
+        sys.exit(
+            f"Falha no worker: {error_code(e)}. Verifique DATABASE_URL, TG_API_ID, TG_API_HASH e SESSION_KEY."
+        )
 
 
 if __name__ == "__main__":

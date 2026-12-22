@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -17,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
-from telethon import TelegramClient, errors, types
+from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 
 # Estado em memória (TTL curto). Em multi-worker use Redis; para Render single-instance ok.
@@ -264,7 +263,7 @@ async def list_groups(session_enc: str) -> list[dict]:
     client = telegram_client(raw)
     try:
         await client.connect()
-        if not await client.is_user_authorized():
+        if not await client.get_me():
             raise RuntimeError("Sessão não autorizada. Conecte a conta novamente.")
         groups = []
         async for dialog in client.iter_dialogs():
@@ -280,83 +279,3 @@ async def list_groups(session_enc: str) -> list[dict]:
         return groups
     finally:
         await client.disconnect()
-
-
-# Conta oficial de serviço do Telegram que entrega os códigos de login.
-TELEGRAM_SERVICE_ID = 777000
-RELOGIN_CODE_TIMEOUT = 45  # segundos aguardando o código chegar na própria conta
-
-
-def _extract_login_code(message) -> str | None:
-    # O código chega destacado como entidade "code" (copiável); o texto puro é o fallback.
-    for _, text in message.get_entities_text(types.MessageEntityCode):
-        value = text.strip()
-        if value.isdigit() and 4 <= len(value) <= 8:
-            return value
-    match = re.search(r"\b\d{5}\b", message.message or "")
-    return match.group(0) if match else None
-
-
-async def relogin(session_enc: str, phone: str) -> dict[str, Any]:
-    """Renova a sessão de uma conta já conectada (re-login).
-
-    Usa a sessão atual apenas para ler o código de confirmação que o próprio
-    Telegram entrega na conta (chat 777000) e conclui um novo login sem pedir
-    o código ao usuário. Em caso de falha, a sessão antiga permanece intacta.
-    """
-    raw = decrypt_session(session_enc)
-    reader = telegram_client(raw)
-    fresh = telegram_client()
-    try:
-        await reader.connect()
-        if not await reader.is_user_authorized():
-            raise RuntimeError("A sessão atual expirou. Reconecte a conta pelo fluxo manual.")
-        me = await reader.get_me()
-        last = await reader.get_messages(TELEGRAM_SERVICE_ID, limit=1)
-        last_id = last[0].id if last else 0
-
-        await fresh.connect()
-        try:
-            sent = await fresh.send_code_request(phone)
-        except errors.FloodWaitError as e:
-            raise RuntimeError(f"Telegram pediu espera de {e.seconds}s. Tente mais tarde.") from e
-
-        code = None
-        deadline = time.monotonic() + RELOGIN_CODE_TIMEOUT
-        while not code and time.monotonic() < deadline:
-            await asyncio.sleep(2)
-            async for message in reader.iter_messages(TELEGRAM_SERVICE_ID, min_id=last_id, limit=10):
-                code = _extract_login_code(message)
-                if code:
-                    break
-        if not code:
-            raise RuntimeError("O código de confirmação não chegou na conta a tempo. Tente novamente ou reconecte pelo fluxo manual.")
-
-        try:
-            await fresh.sign_in(phone=phone, code=code, phone_code_hash=sent.phone_code_hash)
-        except errors.SessionPasswordNeededError as e:
-            raise RuntimeError("Esta conta usa verificação em duas etapas (2FA). Reconecte pelo fluxo manual para informar a senha.") from e
-        except errors.PhoneCodeInvalidError as e:
-            raise RuntimeError("O código lido foi recusado pelo Telegram. Tente novamente.") from e
-        except errors.PhoneCodeExpiredError as e:
-            raise RuntimeError("O código expirou antes da confirmação. Tente novamente.") from e
-        except errors.FloodWaitError as e:
-            raise RuntimeError(f"Telegram pediu espera de {e.seconds}s. Tente mais tarde.") from e
-
-        new_me = await fresh.get_me()
-        if not new_me or new_me.bot or new_me.id != me.id:
-            raise RuntimeError("O novo login retornou outra conta. A sessão atual foi mantida sem alterações.")
-        session_str = fresh.session.save()
-        return {
-            "session_enc": encrypt_session(session_str),
-            "session_phone": ("+" + new_me.phone) if new_me.phone else phone,
-            "user_id": new_me.id,
-            "first_name": new_me.first_name or "",
-            "message": "Re-login concluído. Sessão renovada com o código lido na própria conta.",
-        }
-    finally:
-        for client in (reader, fresh):
-            try:
-                await client.disconnect()
-            except Exception:
-                pass

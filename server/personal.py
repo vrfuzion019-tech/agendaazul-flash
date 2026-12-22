@@ -1,3 +1,4 @@
+import asyncio
 """Sessões pessoais e fila independente. Todos os endpoints exigem admin."""
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -127,8 +128,11 @@ async def refresh_groups(aid: UUID, c=Depends(admin)):
         ensure(await c.fetchval(f"SELECT pg_try_advisory_xact_lock({LOCK_SQL})", str(aid)),
                "Sessão em uso pelo worker. Aguarde o envio terminar para atualizar os grupos.")
         account = await get_account(c, aid)
+        ensure(not await c.fetchval("""SELECT 1 FROM personal_messages WHERE account_id=$1
+            AND state IN ('linked','sending') AND scheduled<=$2 AND scheduled>now()-interval '10 min' LIMIT 1""",
+            aid, now()+PRE+timedelta(minutes=1)), "Há um envio próximo. Aguarde a conclusão.")
         try:
-            groups = await telelogin.list_groups(account["session_enc"])
+            groups = await asyncio.wait_for(telelogin.list_groups(account["session_enc"]), 25)
         except RuntimeError as e:
             raise HTTPException(400, str(e)) from e
         except Exception as e:
@@ -153,29 +157,6 @@ async def remove(aid: UUID, c=Depends(admin)):
         await c.execute("DELETE FROM telegram_groups WHERE account_id=$1", aid)
         await c.execute("UPDATE telegram_accounts SET session_enc=NULL WHERE id=$1", aid)
     return {"ok": True}
-
-
-@app.post("/api/telegram-sessions/{aid}/relogin")
-async def relogin_account(aid: UUID, c=Depends(admin)):
-    """Renova a sessão antes da tarefa programada, lendo o código na própria conta."""
-    enabled()
-    async with c.transaction():
-        ensure(await c.fetchval(f"SELECT pg_try_advisory_xact_lock({LOCK_SQL})", str(aid)),
-               "Sessão em uso pelo worker. Aguarde o envio terminar para renovar o acesso.")
-        account = await get_account(c, aid)
-        ensure(not await c.fetchval("SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='sending' LIMIT 1", aid),
-               "Aguarde o envio em andamento.")
-        ensure(not await c.fetchval("SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='linked' AND scheduled<=$2 LIMIT 1", aid, now() + PRE),
-               "Há um envio entrando na janela de preparação. Renove o acesso antes desse período ou após o envio.")
-        try:
-            result = await telelogin.relogin(account["session_enc"], account["phone"])
-        except (RuntimeError, ValueError) as e:
-            raise HTTPException(400, str(e)) from e
-        row = await c.fetchrow(
-            "UPDATE telegram_accounts SET session_enc=$2, connected_at=now() WHERE id=$1 RETURNING connected_at",
-            aid, result["session_enc"],
-        )
-    return {"ok": True, "connected_at": row["connected_at"], "message": result["message"]}
 
 
 @app.post("/api/telegram-sessions/{aid}/messages")
@@ -217,10 +198,11 @@ async def delivery_worker(c=Depends(admin)):
 async def messages(c=Depends(admin), scheduled_only: bool = False):
     await delivery.expire_personal(c)
     rows = await c.fetch(
-        """SELECT p.id, p.account_id,p.scheduled,p.group_name,p.body,p.mode,p.state,p.reason,p.finished,
+        """SELECT p.id, p.account_id,p.scheduled,p.group_name,p.chat_id::text AS destination_id,p.body,p.mode,p.state,p.reason,p.finished,
                   p.prepared_at,p.prepared_worker,p.triggered_at,p.attempted_at,p.confirmed_at,
-                  p.dispatch_ms,p.telegram_ms,a.name,a.phone
+                  p.dispatch_ms,p.telegram_ms,a.name,a.phone,h.status AS check_status,h.checked_at
            FROM personal_messages p JOIN telegram_accounts a ON a.id=p.account_id
+           LEFT JOIN session_checks h ON h.job=p.id AND h.revision=a.xmin::text
            WHERE NOT $1::boolean OR p.state IN ('linked','sending')
            ORDER BY (p.state IN ('linked','sending')) DESC,
                     CASE WHEN p.state IN ('linked','sending') THEN p.scheduled END ASC,

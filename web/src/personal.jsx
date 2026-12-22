@@ -1,4 +1,4 @@
-import {BookingStatus, BookingNote, useSavedNumbers} from "./bookingStatus";
+import {BookingStatus, BookingNote, destinationLabel, SessionCheck, useSavedNumbers} from "./bookingStatus";
 import React, { useEffect, useState, useRef } from "react";
 import { Smartphone, Plus, RefreshCw, Send, Trash2, Users, Zap, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api, Badge, Pager, ErrorText, dateKey, time, full, modes, explain, fmt } from "./common";
@@ -89,17 +89,17 @@ export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
       setReload(x=>x+1); onChange("Sessão removida do painel.");
     } catch(e){fail(e.message);} finally{setBusy("");}
   }
-  async function relogin(account) {
-    if (!window.confirm("Renovar o acesso desta conta agora (re-login)? O sistema fará um novo login lendo o código de confirmação enviado pelo próprio Telegram na conta vinculada. Use antes da janela de preparação do envio programado.")) return;
+  async function checkSession(account) {
+
     setBusy(account.id); fail("");
     try {
-      const r = await api("telegram-sessions/"+account.id+"/relogin", {});
-      setReload(x=>x+1); onChange(r.message || "Re-login concluído. Sessão renovada.");
+      const r = await api("telegram-sessions/"+account.id+"/groups/refresh", {});
+      setReload(x=>x+1); onChange("Sessão verificada. Grupos disponíveis — " + r.groups.length);
     } catch(e){fail(e.message);} finally{setBusy("");}
   }
   return <section className="card personal-panel">
     <div className="sectionhead">
-      <div><h2>Minhas contas Telegram</h2><p className="hint">Conecte seu número e programe mensagens nos seus grupos. Use Re-login para renovar o acesso antes do envio programado; o código de confirmação é lido na própria conta.</p></div>
+      <div><h2>Minhas contas Telegram</h2><p className="hint">Conecte seu número e programe mensagens nos seus grupos. A verificação atualiza a lista de grupos sem pedir outro código.</p></div>
       <button className="secondary" disabled={!!busy} onClick={()=>setReload(x=>x+1)}><RefreshCw/> Atualizar</button>
     </div>
     <ErrorText msg={error} />
@@ -115,7 +115,7 @@ export function AccountSessions({ version, demo, onAdd, onProgram, onChange }) {
         <span className="personal-saved">Sessão salva</span>
         <div className="personal-account-actions">
           <button className="primary" disabled={!!busy} onClick={()=>onProgram(a)}><Send/> Programar mensagem</button>
-          <button className="secondary" disabled={!!busy} onClick={()=>relogin(a)} title="Renovar o acesso antes da tarefa programada (re-login)"><RefreshCw/> Re-login</button>
+          <button className="secondary" disabled={!!busy} onClick={()=>checkSession(a)} title="Atualizar grupos"><RefreshCw/> Verificar sessão</button>
           <button className="secondary" disabled={!!busy} onClick={()=>remove(a)}><Trash2/> Remover</button>
         </div>
       </div>)}
@@ -195,7 +195,7 @@ function mergeSchedules(bookings, messages, {day,end,q,status,now}) {
     return date>=day && date<=end &&
       (status && status!=="programadas" ? r.state===status :
         ["linked","sending"].includes(r.state) && Date.parse(r.scheduled)>=Date.parse(now)) &&
-      [r.name,r.phone,r.group_name,r.body].some(value=>String(value||"").toLowerCase().includes(term));
+      [r.name,r.phone,r.group_name,r.destination_id,r.body].some(value=>String(value||"").toLowerCase().includes(term));
   });
   return [...bookings.map(row=>({row,booking:true})),...manual.map(row=>({row,booking:false}))]
     .sort((a,b)=>Date.parse(a.row.scheduled)-Date.parse(b.row.scheduled));
@@ -242,17 +242,20 @@ export function ScheduledMessages({version,onChange,bookings,open,day,end,q,stat
     {children}
     {(rows===null&&!err)||!bookings?<p className="hint">Carregando mensagens…</p>:!visible.length?<p className="hint">{err?"Não foi possível carregar todos os disparos.":"Nenhum disparo programado nesta página."}</p>:<div className="personal-accounts">{visible.map(({row:r,booking})=>booking?(
       <article key={"booking-"+r.id} className="personal-message">
-        <div className="personal-message-top"><b><Users size={16}/> {r.group_name||"A definir"}</b>
+        <div className="personal-message-top"><b><Users size={16}/> {destinationLabel(r)}</b>
           <BookingStatus row={r} numbers={numbers}/>
         </div>
         <small>{r.name} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]||"Aguardando dados"}</small>
+        {r.destination_name && r.destination_id && <small>ID do grupo · {r.destination_id}</small>}
+        {r.requested_group && <small>Grupo informado · {r.requested_group}</small>}
         <BookingNote row={r} numbers={numbers}/>
         <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>
       </article>
     ):<article key={"manual-"+r.id} className="personal-message">
       <div className="personal-message-top"><b><Users size={16}/> {r.group_name}</b>{r.state==="linked"&&r.prepared_at&&worker?.online&&r.prepared_worker===worker.worker_id?<span className="delivery-ready"><Zap size={13}/> Preparado</span>:<Badge state={r.state}/>}</div>
       <small>{r.name||r.phone} · {r.phone} · {full(r.scheduled)} às {time(r.scheduled)} · {modes[r.mode]}</small>
-      <p className="wrap">{r.body}</p>
+      {r.destination_id && <small>ID do grupo · {r.destination_id}</small>}
+      <SessionCheck row={r}/><p className="wrap">{r.body}</p>
       {r.reason && <small>Resultado: {({session:"Sessão inválida",session_config:"Não foi possível abrir a sessão. Confira as credenciais e a SESSION_KEY do worker.",permission:"Grupo indisponível",late:"Horário expirado",not_processed:"O prazo terminou sem preparação confirmada pelo worker. Confira o deploy e os logs.",no_trigger:"Gatilho não recebido no prazo",network:"Falha ou confirmação de rede pendente",telegram_denied:"Envio recusado pelo Telegram",flood_wait:"Limite do Telegram"})[r.reason]||r.reason}</small>}
       {(r.prepared_at||r.triggered_at||r.attempted_at||r.confirmed_at)&&<div className="delivery-trace">
         {[[r.prepared_at,"Preparação"],[r.triggered_at,"Gatilho"],[r.attempted_at,"Tentativa"],[r.confirmed_at,"Confirmação"]].filter(([v])=>v).map(([v,label])=><div key={label}><span>{label}</span><b>{fmt(v,{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3})}</b></div>)}

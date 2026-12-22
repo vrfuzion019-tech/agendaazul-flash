@@ -180,3 +180,26 @@ input:focus,select:focus,textarea:focus{border-color:#a568ff;box-shadow:0 0 0 3p
 .intake-hero::before{opacity:.10;background-size:175px;background-position:right -42px center}
 }
 @media(max-width:370px){.intake-brand .logo img.wordmark,.visitBrand .logo img.wordmark{width:108px;height:32px}.login-banner .logo img.inverse{width:210px;height:62px}}
+
+.summary .destination-detail {
+  display:grid;
+  gap:5px;
+  margin:14px 0;
+  padding:13px 15px;
+  border:1px solid #9270e875;
+  border-radius:12px;
+  background:#9262ff12;
+  text-align:left;
+  overflow-wrap:anywhere;
+}
+.destination-detail span,.destination-detail small {font-size:12px;line-height:1.5;color:#c9bfdc}
+.destination-detail strong {font-size:16px;line-height:1.4;color:#fff}
+.destination-detail small {font-variant-numeric:tabular-nums}
+.summary .requested-detail {flex-wrap:wrap;gap:5px 12px}
+.summary .requested-detail > span:first-child:not(.person) {flex-shrink:1}
+.summary .requested-detail b {max-width:100%;overflow-wrap:anywhere}
+.personal-message-top b {min-width:0;overflow-wrap:anywhere}
+@media(max-width:540px){
+  .summary .requested-detail {align-items:flex-start;flex-direction:column}
+  .summary .requested-detail b {text-align:left}
+}

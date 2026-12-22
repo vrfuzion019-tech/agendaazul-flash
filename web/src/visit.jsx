@@ -454,7 +454,7 @@ export function ClientForm({ token }) {
             </small>
             <h3>Como deseja enviar?</h3>
             {[
-              ["managed", "Envio automático (recomendado)", "O atendimento faz o login da sua conta e o sistema dispara no gatilho da modalidade escolhida. Antes do disparo, o acesso pode ser renovado (re-login) com leitura automática do código de confirmação enviado pelo próprio Telegram na sua conta."],
+              ["managed", "Envio automático (recomendado)", "Com sua autorização, o sistema verifica a conexão e envia a mensagem conforme a modalidade escolhida."],
               ["manual", "Pelo meu celular", "Você copia ou compartilha o rascunho e confirma o envio no seu Telegram."],
               ["local", "Com meu agente local", "Envio automático no seu computador. Exige o agente instalado e conectado no dia da visita."],
             ].map(([kind, title, hint]) => (
@@ -523,7 +523,7 @@ export function ClientForm({ token }) {
                   ? "Eu confirmarei a mensagem no meu Telegram."
                   : "Autorizo o disparo automático da mensagem no grupo indicado."}{" "}
                 {delivery === "managed" &&
-                  "Autorizo também a conexão automática e a renovação do acesso (re-login) antes do horário programado: o sistema poderá ler o código de confirmação enviado pelo próprio Telegram na conta vinculada, sem solicitar códigos ou senhas a mim. "}
+                  "Autorizo a verificação da sessão vinculada. Essa verificação não pede nem lê códigos de acesso. "}
                 A devolução depende da posição no grupo.
               </span>
             </label>

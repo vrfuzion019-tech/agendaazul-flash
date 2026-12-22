@@ -184,7 +184,7 @@ export function PublicIntake(){
       <h1 tabIndex={-1} ref={receiptRef}>Solicitação recebida!</h1>
       <p>O atendimento irá conferir as informações e confirmar a disponibilidade. Nenhum disparo foi ativado e nenhum pagamento foi registrado.</p>
       <div className="intake-receipt"><span>Protocolo</span><strong>{receipt.receipt}</strong><div><span>{receipt.count} agendamento(s) solicitado(s)</span><b>{money(receipt.total)}</b></div></div>
-      <a className="primary intake-submit" href={"https://wa.me/"+contact+"?text="+encodeURIComponent("Olá! Enviei uma solicitação ao MsgFlow. Protocolo: "+receipt.receipt)} target="_blank" rel="noreferrer"><MessageCircle/> Falar com o atendimento</a>
+      <a className="primary intake-submit" href={"https://wa.me/"+contact+"?text="+encodeURIComponent("Olá! Enviei uma solicitação à Magnata Telegramas. Protocolo: "+receipt.receipt)} target="_blank" rel="noreferrer"><MessageCircle/> Falar com o atendimento</a>
       <button className="secondary" onClick={()=>location.reload()}>Fazer outra solicitação</button>
     </section>:<>
     <section className="intake-hero"><div><h1>Solicitar agendamento</h1><p>Preencha os dados do envio pelo Telegram. Nossa equipe vai conferir as datas e confirmar a disponibilidade.</p></div></section>
@@ -231,7 +231,7 @@ export function PublicIntake(){
             <button type="button" className="link" disabled={loading||busy||uncertain} onClick={()=>newChallenge()}><RefreshCw size={14}/> {loading?"Atualizando…":verification?"Nova pergunta":"Carregar verificação"}</button>
           </div>
           <input type="hidden" name="website" value="" readOnly autoComplete="off"/>
-          <label className="consent intake-consent"><input required type="checkbox" name="consent" disabled={busy||uncertain}/><span>Solicito este serviço e autorizo o uso dos dados para atendimento e organização. Autorizo o envio do rascunho no grupo e datas informados somente após confirmação do pagamento e vínculo autorizado por mim. Autorizo a conexão automática e a renovação do acesso (re-login) antes do horário programado, com leitura do código de confirmação enviado pelo próprio Telegram na conta vinculada, sem solicitação de códigos ou senhas a mim.</span></label>
+          <label className="consent intake-consent"><input required type="checkbox" name="consent" disabled={busy||uncertain}/><span>Solicito este serviço e autorizo o uso dos dados para atendimento e organização. Autorizo o envio do rascunho no grupo e datas informados somente após confirmação do pagamento e vínculo autorizado por mim. Autorizo a verificação da sessão vinculada. Essa verificação não pede nem lê códigos de acesso.</span></label>
           {error&&<div tabIndex={-1} ref={errorRef} className="intake-error"><ErrorText msg={error}/>{fieldError&&<button type="button" className="link" onClick={correctField}>{fieldError==="dates"?"Voltar ao calendário":"Corrigir campo"}</button>}</div>}
           <button className="primary intake-submit" type="submit" disabled={busy} aria-busy={busy}>{busy?"Enviando…":uncertain?"Confirmar envio novamente":"Enviar solicitação"}<Send size={18}/></button>
           {busy&&<small role="status">Enviando ao servidor. Aguarde a confirmação.</small>}

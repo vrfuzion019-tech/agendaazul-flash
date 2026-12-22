@@ -1,3 +1,4 @@
+import {destinationLabel} from "./bookingStatus";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -221,7 +222,7 @@ function Next({ row, open, serverNow }) {
             </span>
           </div>
           <strong>{row.name}</strong>
-          <div className="nextgroup">{row.group_name}</div>
+          <div className="nextgroup">{destinationLabel(row)}</div>
           <div className="countdown">
             <Timer />{" "}
             {seconds > 0
@@ -332,7 +333,7 @@ function Table({ page, rows, open, period }) {
     : [
         "Horário",
         "Cliente",
-        financial ? "Valor" : sessions ? "Origem / sinal" : "Grupo",
+        financial ? "Valor" : sessions ? "Origem / sinal" : "Destino",
         financial ? "Pagamento" : sessions ? "Conexão" : "Status",
         "",
       ];
@@ -410,11 +411,11 @@ function Table({ page, rows, open, period }) {
                   ) : sessions ? (
                     <>
                       <strong>{r.delivery==="managed"?"Servidor":r.pulse ? time(r.pulse) : "Sem sinal"}</strong>
-                      <small>{r.group_name || "A definir"}</small>
+                      <small>{destinationLabel(r)}</small>
                     </>
                   ) : (
                     <>
-                      <strong>{r.group_name || "A definir"}</strong>
+                      <strong>{destinationLabel(r)}</strong>
                       <small>{modes[r.mode] || "Aguardando dados"}</small>
                     </>
                   )}

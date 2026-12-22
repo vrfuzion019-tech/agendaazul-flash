@@ -1,10 +1,10 @@
-# MsgFlow
+# Magnata Telegramas
 
-Painel de agendamento de mensagens para visitas pelo Telegram. O MsgFlow reúne a agenda, solicitações, pagamentos e sessões. A interface usa os arquivos de identidade visual em `web/public/msgflow`.
+Painel de agendamento de mensagens para visitas pelo Telegram. O Magnata Telegramas reúne a agenda, solicitações, pagamentos e sessões. A interface usa os arquivos de identidade visual em `web/public/msgflow`.
 
-## Atualização para MsgFlow
+## Atualização para Magnata Telegramas
 
-A pasta MsgFlow contém os arquivos da raiz do projeto. Mantenha os nomes atuais dos serviços, as chaves, o banco e o endereço do formulário. Ao instalar esta versão, publique **agenda-api e agenda-worker** a partir da mesma revisão, de preferência fora de uma janela de envio. O worker precisa da atualização para descartar mensagens preparadas que tenham sido editadas. Não é preciso recriar o repositório ou o banco.
+A pasta Magnata-Telegramas contém os arquivos da raiz do projeto. Mantenha os nomes atuais dos serviços, as chaves, o banco e o endereço do formulário. Ao instalar esta versão, publique **agenda-api e agenda-worker** a partir da mesma revisão, de preferência fora de uma janela de envio. O worker precisa da atualização para descartar mensagens preparadas que tenham sido editadas. Não é preciso recriar o repositório ou o banco.
 
 ## Minhas contas Telegram (novo)
 
@@ -40,7 +40,7 @@ A conta pessoal não é apagada após um disparo. O sistema permite várias cont
 
 ### Edição de reservas
 
-Em **Agendamentos** ou **Programadas**, abra a reserva e use **Editar horário / mensagem**. A mensagem e a modalidade exigem cadastro autorizado. Se o grupo estiver vinculado, editar o nome não redireciona o envio. Confira o grupo no momento do vínculo. A edição anterior à autorização de disparo invalida a preparação da versão antiga. Alterações muito próximas do horário podem deixar tempo insuficiente para a nova conexão.
+Em **Agendamentos** ou **Programadas**, abra a reserva e use **Editar horário / mensagem**. A mensagem e a modalidade exigem cadastro autorizado. O nome do grupo fica bloqueado após a seleção do destino. Confira o grupo no momento do vínculo. A edição anterior à autorização de disparo invalida a preparação da versão antiga. Alterações muito próximas do horário podem deixar tempo insuficiente para a nova conexão.
 
 ## Demonstração local
 
@@ -101,7 +101,7 @@ O worker fica sempre ligado no plano pago e pré-conecta a sessão antes do hor�
 ## Estrutura
 
 ```
-MsgFlow/
+Magnata-Telegramas/
   server/
     api.py          # FastAPI – painel e endpoints de login
     agent.py        # Worker de envio (managed)
@@ -128,7 +128,7 @@ pytest -q
 
 ## Notas importantes
 
-- Contas com 2FA exigem que o cliente forneça a senha de verificação em duas etapas ao atendimento.
+- Somente a titular deve digitar a senha de duas etapas em ambiente de confiança. Não compartilhe senhas nem códigos com o atendimento.
 - O envio é feito **pelo perfil do cliente** (userbot). Respeite os Termos de Serviço do Telegram.
 - Não compartilhe `SESSION_KEY`, `ADMIN_HASH` nem dumps do banco contendo `session_enc`.
 
@@ -137,12 +137,12 @@ pytest -q
 **Atualize os dois serviços.** O Web Service e o Background Worker precisam
 usar o mesmo commit e apontar para o mesmo banco PostgreSQL. O painel exibe
 “FLASH · Worker online” apenas depois de confirmar o heartbeat do worker
-atual (`flash-2`). Se não houver confirmação, verifique a implantação e
+atual (`magnata-4.1`). Se não houver confirmação, verifique a implantação e
 o comando **`python -m server.agent`** do Background Worker. Não troque a
 `SESSION_KEY` nem apague as sessões existentes.
 
 Logs esperados em Render → agenda-worker → Logs:
-- `FLASH Worker de envio iniciado. build=flash-2`
+- `FLASH Worker de envio iniciado. build=magnata-4.1`
 - `FLASH heartbeat ONLINE`
 - `FLASH fila recebida <id>`
 - `FLASH preparado <id> ...`
@@ -188,7 +188,7 @@ exclusivo para grupos do Telegram e não solicita códigos, senhas ou Pix.
 5. A fila pessoal e o motor FLASH permanecem separados do recebimento do formulário
    e continuam funcionando conforme a versão anterior.
 
-Os preços já definidos no MsgFlow são usados por data. O valor exibido
+Os preços já definidos no Magnata Telegramas são usados por data. O valor exibido
 durante o preenchimento é estimado e o servidor calcula o total ao receber o pedido.
 A verificação aritmética é simples, de uso único e tem limites de tentativas;
 não substitui um CAPTCHA robusto se o link receber tráfego elevado. A solicitação

@@ -81,7 +81,12 @@ class FakeTelegram:
     async def connect(self):
         return True
 
-    async def is_user_authorized(self):
+    @property
+    def disconnected(self):
+        import asyncio
+        return asyncio.get_running_loop().create_future()
+
+    async def get_me(self):
         return True
 
     async def get_entity(self, target):

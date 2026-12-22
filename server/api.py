@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import identity
+from . import delivery, identity
 from . import telelogin
 from .domain import BRT, GRACE, WINDOW, digest, now, price_for, refund_for
 
@@ -278,9 +278,16 @@ async def create_booking(data: Booking, c=Depends(admin)):
 FIELDS = """b.id,b.customer,c.name,c.phone,b.scheduled,b.created,b.paid,b.state,b.price,
 b.group_name,b.mode,b.delivery,b.identity_at,b.trigger_text,b.guide,b.pulse,b.finished,b.position,b.refund,b.returned,b.reason,
 b.session_phone,b.session_at,b.chat_id,b.intake_id,
+coalesce(i.group_name,b.group_name) AS requested_group,
+d.title AS destination_name,coalesce(b.chat_id,d.target_id)::text AS destination_id,
 coalesce(b.state='linked' AND b.pulse>now()-interval '45 seconds',false) as online,
+(SELECT h.status FROM session_checks h WHERE h.job=b.id AND h.revision=b.xmin::text) AS check_status,
+(SELECT h.checked_at FROM session_checks h WHERE h.job=b.id AND h.revision=b.xmin::text) AS checked_at,
 (b.session_enc IS NOT NULL) as has_session"""
 JOIN = " FROM bookings b JOIN customers c ON b.customer=c.id "
+ADMIN_JOIN = JOIN + """ LEFT JOIN intake_requests i ON i.id=b.intake_id
+ LEFT JOIN booking_destinations d ON d.booking=b.id AND b.delivery='managed'
+ AND (d.target_id=b.chat_id OR (b.chat_id IS NULL AND b.state IN ('sent','failed','uncertain','cancelled','expired','sending'))) """
 
 
 async def expire(c):
@@ -297,8 +304,7 @@ async def expire(c):
       session_at=null,chat_id=null,access_hash=null,form_hash=null,pair_hash=null,reason='late'
       WHERE delivery='managed' and state in ('unpaid','form','ready','linked')
       and scheduled+CASE WHEN mode='clock' THEN $1::interval ELSE $2::interval END <= now()""",GRACE,WINDOW)
-    await c.execute("""UPDATE bookings SET state='uncertain',agent_hash=null
-      WHERE state='sending' and claimed<now()-interval '90 seconds'""")
+    await delivery.recover_claims(c)
 
 
 @app.get("/api/panel")
@@ -325,9 +331,11 @@ async def panel(
     rows = await c.fetch(
         "select "
         + FIELDS
-        + JOIN
+        + ADMIN_JOIN
         + """where b.scheduled>=$1 and b.scheduled<$2
-        and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%')
+        and (c.name ilike '%'||$3||'%' or c.phone like '%'||$3||'%' or b.group_name ilike '%'||$3||'%'
+             or i.group_name ilike '%'||$3||'%' or d.title ilike '%'||$3||'%'
+             or coalesce(b.chat_id,d.target_id)::text ilike '%'||$3||'%')
         and (case $4::text when 'manual' then b.delivery='manual' and b.state='ready' when 'ready' then b.delivery!='manual' and b.state='ready' when '' then true when 'pending' then (b.delivery!='manual' and b.state in ('ready','form')) or (b.delivery='managed' and b.state='linked' and b.chat_id is null)
         when 'configured' then b.delivery='managed' and b.state='linked' and b.chat_id is not null
         when 'offline' then b.delivery='local' and b.state='linked' and (b.pulse is null or b.pulse<=now()-interval '45 seconds')
@@ -347,7 +355,7 @@ async def panel(
     upcoming = await c.fetchrow(
         "select "
         + FIELDS
-        + JOIN
+        + ADMIN_JOIN
         + """
         WHERE b.state='linked' and b.scheduled>=now() AND
         ((b.delivery='local' and b.pulse>now()-interval '45 seconds') or
@@ -397,7 +405,7 @@ async def get_booking(bid: UUID, c=Depends(admin)):
         "select "
         + FIELDS
         + ",b.body,b.consent,b.claimed,b.visitor_name,b.whatsapp,b.unit_name"
-        + JOIN
+        + ADMIN_JOIN
         + "where b.id=$1",
         bid,
     )
@@ -479,7 +487,8 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
         elif op in ("resolve_sent", "resolve_failed"):
             ensure(state == "uncertain")
             await c.execute(
-                "update bookings set state=$2,finished=now() where id=$1", bid, op[8:]
+                """UPDATE bookings SET state=$2,finished=now(),session_enc=null,session_phone=null,
+                   session_at=null,chat_id=null,access_hash=null,agent_hash=null WHERE id=$1""", bid, op[8:]
             )
         elif op == "edit":
             # Edição de horário / mensagem / gatilho enquanto ainda não enviou
@@ -516,6 +525,7 @@ async def update(bid: UUID, data: Action, c=Depends(admin)):
                 args.append(data.body)
                 idx += 1
             if data.group_name is not None:
+                ensure(r["chat_id"] is None, "O grupo já está vinculado. Selecione o destino pela conta.")
                 sets.append(f"group_name=${idx}")
                 args.append(data.group_name.strip() or r["group_name"])
                 idx += 1
@@ -774,7 +784,7 @@ if DEMO and os.getenv("DEMO_PACKAGE"):
     async def package():
         return FileResponse(
             os.environ["DEMO_PACKAGE"],
-            filename="MsgFlow.zip",
+            filename="Magnata-Telegramas.zip",
             media_type="application/zip",
         )
 
@@ -805,7 +815,7 @@ class LoginCancel(Input):
 
 
 class SelectGroup(Input):
-    chat_id: int
+    chat_id: int = Field(lt=0, gt=-(2**52))
     access_hash: int | None = None
     name: str | None = Field(default=None, max_length=255)
 
@@ -821,7 +831,7 @@ async def login_start(bid: UUID, data: LoginStart, c=Depends(admin)):
         bid,
     )
     ensure(row, "Agendamento não encontrado.", 404)
-    ensure(row["state"] in ("ready", "linked"), "Estado inválido para login.")
+    ensure(row["state"] == "ready", "Já existe um vínculo ou o pedido mudou. Atualize o painel.")
     ensure(row["consent"] and row["paid"], "Formulário e pagamento necessários.")
     ensure(row["delivery"] == "managed", "Este agendamento não usa sessão gerenciada.")
 
@@ -836,54 +846,6 @@ async def login_start(bid: UUID, data: LoginStart, c=Depends(admin)):
     return result
 
 
-@app.post("/api/bookings/{bid}/login/auto")
-async def login_auto(bid: UUID, c=Depends(admin)):
-    """Vincula a conta já conectada em Sessões, sem pedir código à cliente.
-
-    Usa a sessão pessoal salva apenas para ler o código de confirmação que o
-    Telegram entrega na própria conta e cria uma sessão independente para este
-    agendamento. A sessão pessoal da cliente permanece intacta.
-    """
-    ensure(not DEMO, "Login de conta desativado na demonstração.", 403)
-    pre = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")) + 2)
-    async with c.transaction():
-        row = await c.fetchrow(
-            """SELECT b.id, b.state, b.delivery, b.consent, b.paid, b.session_enc, c.phone
-               FROM bookings b JOIN customers c ON c.id = b.customer
-               WHERE b.id=$1 FOR UPDATE""",
-            bid,
-        )
-        ensure(row, "Agendamento não encontrado.", 404)
-        ensure(row["state"] in ("ready", "linked"), "Estado inválido para login.")
-        ensure(row["consent"] and row["paid"], "Formulário e pagamento necessários.")
-        ensure(row["delivery"] == "managed", "Este agendamento não usa sessão gerenciada.")
-        ensure(not row["session_enc"], "Este agendamento já tem sessão. Use o Re-login para renová-la.")
-        account = await c.fetchrow(
-            "SELECT id, session_enc FROM telegram_accounts WHERE phone=$1 AND session_enc IS NOT NULL",
-            row["phone"],
-        )
-        ensure(account, "Este número não está conectado em Sessões. Conecte a conta ou use o login por código.", 404)
-        # Mesma chave de trava do worker pessoal: nunca disputar a conta durante um envio.
-        ensure(await c.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 78142))", str(account["id"])),
-               "A conta está em uso pelo worker. Aguarde o envio terminar para conectar.")
-        ensure(not await c.fetchval(
-            "SELECT 1 FROM personal_messages WHERE account_id=$1 AND state='linked' AND scheduled<=$2 LIMIT 1",
-            account["id"], now() + pre),
-            "Há um envio pessoal desta conta entrando na janela de preparação. Tente após o envio.")
-        try:
-            result = await telelogin.relogin(account["session_enc"], row["phone"])
-        except (RuntimeError, ValueError) as e:
-            raise HTTPException(400, str(e)) from e
-        await c.execute(
-            """UPDATE bookings SET session_enc=$2, session_phone=$3, session_at=now(),
-                   state='linked', agent_hash=null
-             WHERE id=$1 AND state IN ('ready','linked')""",
-            bid, result["session_enc"], result["session_phone"],
-        )
-        await record(c, bid, "login_auto")
-    return {"stage": "done", "message": "Conta conectada automaticamente. Agora selecione o grupo de destino."}
-
-
 @app.post("/api/bookings/{bid}/login/code")
 async def login_code(bid: UUID, data: LoginCode, c=Depends(admin)):
     ensure(not DEMO, "Login de conta desativado na demonstração.", 403)
@@ -894,14 +856,16 @@ async def login_code(bid: UUID, data: LoginCode, c=Depends(admin)):
 
     if result.get("stage") == "done":
         async with c.transaction():
-            await c.execute(
+            updated = await c.fetchval(
                 """UPDATE bookings SET session_enc=$2, session_phone=$3, session_at=now(),
                        state='linked', agent_hash=null
-                 WHERE id=$1 AND state IN ('ready','linked')""",
+                 WHERE id=$1 AND state='ready' AND session_enc IS NULL AND paid IS NOT NULL
+                   AND consent IS NOT NULL AND delivery='managed' RETURNING id""",
                 bid,
                 result["session_enc"],
                 result["session_phone"],
             )
+            ensure(updated, "O agendamento mudou. Confira o vínculo no painel.")
             await record(c, bid, "login_ok")
         # não devolver a sessão ao cliente
         result = {k: v for k, v in result.items() if k != "session_enc"}
@@ -919,14 +883,16 @@ async def login_password(bid: UUID, data: LoginPassword, c=Depends(admin)):
 
     if result.get("stage") == "done":
         async with c.transaction():
-            await c.execute(
+            updated = await c.fetchval(
                 """UPDATE bookings SET session_enc=$2, session_phone=$3, session_at=now(),
                        state='linked', agent_hash=null
-                 WHERE id=$1 AND state IN ('ready','linked')""",
+                 WHERE id=$1 AND state='ready' AND session_enc IS NULL AND paid IS NOT NULL
+                   AND consent IS NOT NULL AND delivery='managed' RETURNING id""",
                 bid,
                 result["session_enc"],
                 result["session_phone"],
             )
+            ensure(updated, "O agendamento mudou. Confira o vínculo no painel.")
             await record(c, bid, "login_ok")
         result = {k: v for k, v in result.items() if k != "session_enc"}
         result["message"] = "Login concluído. Agora selecione o grupo de destino."
@@ -939,40 +905,62 @@ async def login_cancel(bid: UUID, data: LoginCancel, c=Depends(admin)):
     return {"ok": True}
 
 
+async def verified_groups(c, bid):
+    ensure(not DEMO, "Indisponível na demonstração.", 403)
+    ensure(await c.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text,78142))", str(bid)),
+           "A conta está em verificação. Aguarde alguns segundos.")
+    row = await c.fetchrow("""SELECT session_enc, chat_id, scheduled, xmin::text AS revision
+        FROM bookings WHERE id=$1 AND state='linked' AND delivery='managed'
+        AND consent IS NOT NULL AND paid IS NOT NULL""", bid)
+    ensure(row and row["session_enc"], "Sessão indisponível. Atualize o agendamento.")
+    if row["chat_id"] is not None:
+        ensure(row["scheduled"] > now()+timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES","4"))+3),
+               "Aguarde o fim da preparação ou do envio.")
+    try:
+        groups = await asyncio.wait_for(telelogin.list_groups(row["session_enc"]), 25)
+    except TimeoutError as exc:
+        raise HTTPException(504, "Tempo esgotado ao consultar grupos. Tente novamente.") from exc
+    except Exception as exc:
+        raise HTTPException(409, "Não foi possível verificar os grupos. Confira a conexão e a autorização.") from exc
+    return row, groups
+
+
 @app.get("/api/bookings/{bid}/groups")
 async def booking_groups(bid: UUID, c=Depends(admin)):
-    """Lista grupos da sessão já logada."""
-    ensure(not DEMO, "Indisponível na demonstração.", 403)
-    row = await c.fetchrow(
-        "SELECT session_enc, state FROM bookings WHERE id=$1", bid
-    )
-    ensure(row and row["session_enc"], "Sessão não encontrada. Faça o login primeiro.", 404)
-    try:
-        groups = await telelogin.list_groups(row["session_enc"])
-    except Exception as e:
-        raise HTTPException(400, f"Falha ao listar grupos: {e}")
-    return {"groups": groups}
+    async with c.transaction():
+        row, groups = await verified_groups(c, bid)
+        return {"groups": [{"id":g["id"], "name":g["name"]} for g in groups],
+                "target_present": any(str(row["chat_id"]) == str(g["id"]) for g in groups)}
+
+
+@app.post("/api/bookings/{bid}/check-destination")
+async def check_destination(bid: UUID, c=Depends(admin)):
+    async with c.transaction():
+        row, groups = await verified_groups(c, bid)
+        group = next((g for g in groups if str(g["id"]) == str(row["chat_id"])), None)
+        ensure(group, "Grupo vinculado não encontrado. Confira o destino.", 409)
+        current = await c.fetchval("SELECT xmin::text FROM bookings WHERE id=$1 FOR UPDATE", bid)
+        ensure(current == row["revision"], "O agendamento mudou. Atualize a tela.", 409)
+        await delivery.save_destination(c, bid, row["chat_id"], group["name"])
+    return {"target_present": True}
 
 
 @app.post("/api/bookings/{bid}/group")
 async def set_group(bid: UUID, data: SelectGroup, c=Depends(admin)):
-    """Define o grupo de destino para o envio."""
-    ensure(not DEMO, "Indisponível na demonstração.", 403)
-    row = await c.fetchrow(
-        "SELECT id, state, session_enc FROM bookings WHERE id=$1 FOR UPDATE", bid
-    )
-    ensure(row and row["session_enc"] and row["state"] == "linked", "Sessão/estado inválido.")
-    # O nome exibido passa a ser o título real do grupo no Telegram (vindo da lista
-    # de diálogos da sessão), não o texto que a cliente digitou no formulário.
-    await c.execute(
-        """UPDATE bookings SET chat_id=$2, access_hash=$3,
-           group_name=coalesce(nullif(trim($4),''), group_name) WHERE id=$1""",
-        bid,
-        data.chat_id,
-        data.access_hash,
-        data.name,
-    )
-    await record(c, bid, "group_set")
+    async with c.transaction():
+        row, groups = await verified_groups(c, bid)
+        ensure(row["chat_id"] is None, "Este agendamento já tem um destino confirmado.")
+        group = next((g for g in groups if str(g["id"]) == str(data.chat_id)), None)
+        ensure(group, "O grupo não está disponível nesta conta. Atualize a lista.", 422)
+        access = group.get("access_hash")
+        ensure(data.chat_id > -1000000000000 or access is not None, "Atualize a lista do Telegram.", 422)
+        changed = await c.fetchval("""UPDATE bookings SET chat_id=$2,access_hash=$3
+            WHERE id=$1 AND state='linked' AND chat_id IS NULL AND xmin::text=$4 RETURNING id""",
+            bid, data.chat_id, int(access) if access is not None else None,
+            row["revision"])
+        ensure(changed, "O pedido foi alterado. Reabra o agendamento.")
+        await delivery.save_destination(c, bid, data.chat_id, group["name"])
+        await record(c, bid, "group_set")
     return {"ok": True}
 
 
@@ -982,44 +970,20 @@ async def revoke_session(bid: UUID, c=Depends(admin)):
     async with c.transaction():
         row = await c.fetchrow(
             """UPDATE bookings SET session_enc=null, session_phone=null, session_at=null,
-                   chat_id=null, access_hash=null, state=CASE WHEN state IN ('linked','sending') THEN 'ready' ELSE state END
+                   chat_id=null, access_hash=null, state=CASE WHEN state='linked' THEN 'ready' ELSE state END
              WHERE id=$1 RETURNING id, state""",
             bid,
         )
         ensure(row, "Agendamento não encontrado.", 404)
+        if row["state"] == "ready":
+            await c.execute("DELETE FROM booking_destinations WHERE booking=$1", bid)
         await record(c, bid, "session_revoked")
     return {"ok": True, "state": row["state"]}
 
 
 
-@app.post("/api/bookings/{bid}/session/relogin")
-async def relogin_session(bid: UUID, c=Depends(admin)):
-    """Renova a sessão gerenciada antes da janela de preparação do worker."""
-    ensure(not DEMO, "Indisponível na demonstração.", 403)
-    pre = timedelta(minutes=int(os.getenv("PRECONNECT_MINUTES", "4")) + 2)
-    async with c.transaction():
-        row = await c.fetchrow(
-            "SELECT session_enc, session_phone, state, scheduled FROM bookings WHERE id=$1 FOR UPDATE",
-            bid,
-        )
-        ensure(row and row["session_enc"], "Sessão não encontrada. Faça o login primeiro.", 404)
-        ensure(row["state"] == "linked", "Só é possível renovar o acesso de um agendamento vinculado.")
-        ensure(now() + pre < row["scheduled"],
-               "O envio já entrou na janela de preparação. Renove o acesso antes desse período.")
-        try:
-            result = await telelogin.relogin(row["session_enc"], row["session_phone"])
-        except (RuntimeError, ValueError) as e:
-            raise HTTPException(400, str(e)) from e
-        await c.execute(
-            "UPDATE bookings SET session_enc=$2, session_at=now() WHERE id=$1",
-            bid, result["session_enc"],
-        )
-        await record(c, bid, "session_relogin")
-    return {"ok": True, "message": result["message"]}
-
-
-from . import personal  # registra rotas de sessões pessoais
-from . import intake  # formulário público e conferência administrativa
+from . import personal  # noqa: F401 - registra rotas de sessões pessoais
+from . import intake  # noqa: F401 - formulário público e conferência administrativa
 
 dist = ROOT.parent / "web" / "dist"
 if dist.is_dir():

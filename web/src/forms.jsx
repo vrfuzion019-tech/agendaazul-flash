@@ -1,6 +1,6 @@
-import {BookingStatus, BookingNote, useSavedNumbers, pendingInfo} from "./bookingStatus";
+import {BookingStatus, BookingNote, useSavedNumbers, SessionCheck, GroupDetails} from "./bookingStatus";
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink, RefreshCw, Zap } from "lucide-react";
+import { Check, ExternalLink, RefreshCw } from "lucide-react";
 import {
   api,
   Badge,
@@ -233,7 +233,7 @@ const actionNames = {
   resolve_sent: "Entrega confirmada",
   resolve_failed: "Falha confirmada",
   edit: "Agendamento editado",
-  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",session_relogin:"Sessão renovada (re-login)",login_auto:"Conta conectada automaticamente",
+  login_ok:"Conta vinculada",group_set:"Grupo definido",session_revoked:"Sessão revogada",
 };
 const reasons = {
   telegram_denied: "O Telegram recusou a operação.",
@@ -311,7 +311,7 @@ export function Details({ id, formKey, onChange, close }) {
       payload.scheduled = editDate + "T" + editTime + ":00-03:00";
     }
     if (editBody && editBody !== (r.body || "")) payload.body = editBody;
-    if (editGroup && editGroup !== (r.group_name || ""))
+    if (!r.chat_id && editGroup && editGroup !== (r.group_name || ""))
       payload.group_name = editGroup;
     if (r.consent && editMode && editMode !== (r.mode || "")) payload.mode = editMode;
     if(editMode==="ok"&&r.consent&&r.delivery!=="manual"){
@@ -346,6 +346,7 @@ export function Details({ id, formKey, onChange, close }) {
         <BookingStatus row={r} numbers={numbers}/>
       </div>
       <BookingNote row={r} numbers={numbers}/>
+      <SessionCheck row={r}/>
       
       {(r.delivery === "managed" || !r.delivery) && r.consent && r.paid && ["ready", "linked"].includes(r.state) && (
         <div className="managed-login-block">
@@ -354,7 +355,7 @@ export function Details({ id, formKey, onChange, close }) {
               bookingId={id}
               phone={r.phone}
               resume={!!r.session_phone}
-              known={pendingInfo(r, numbers)?.[0]==="Conta encontrada"}
+
               onDone={() => {get();onChange("Grupo definido.");}}
             />
           )}
@@ -367,14 +368,15 @@ export function Details({ id, formKey, onChange, close }) {
               <button
                 className="ghost"
                 disabled={busy}
-                title="Renovar o acesso antes da tarefa programada (re-login)"
+                title="Verificar acesso aos grupos sem iniciar outro login"
                 onClick={async () => {
-                  if (!window.confirm("Renovar o acesso desta conta agora (re-login)? O sistema fará um novo login lendo o código de confirmação enviado pelo próprio Telegram na conta vinculada. Disponível apenas antes da janela de preparação do envio.")) return;
+
                   saving(true);
                   try {
-                    await api("bookings/" + id + "/session/relogin", {});
+                    const result = r.chat_id ? await api("bookings/" + id + "/check-destination", {}) : await api("bookings/" + id + "/groups");
+                    if (r.chat_id && !result.target_present) throw Error("O grupo vinculado não foi encontrado. Confira o destino.");
                     await get();
-                    onChange("Re-login concluído. Sessão renovada.");
+                    onChange("Sessão verificada. A lista de grupos está acessível.");
                   } catch (e) {
                     fail(e.message);
                   } finally {
@@ -382,18 +384,18 @@ export function Details({ id, formKey, onChange, close }) {
                   }
                 }}
               >
-                <RefreshCw /> Re-login
+                <RefreshCw /> Verificar sessão
               </button>
               <button
                 className="ghost"
                 disabled={busy}
                 onClick={async () => {
-                  if (!window.confirm("Revogar sessão agora?")) return;
+                  if (!window.confirm("Remover a sessão do sistema? Um envio já iniciado pode ser concluído. Para encerrar o acesso no Telegram, use Dispositivos no aplicativo.")) return;
                   saving(true);
                   try {
-                    await api("bookings/" + id + "/session/revoke", {});
+                    const result = await api("bookings/" + id + "/session/revoke", {});
                     await get();
-                    onChange("Sessão revogada.");
+                    onChange(result.state === "sending" ? "Sessão removida. Já havia um envio em andamento. Confira o resultado antes de repetir." : "Sessão removida do sistema.");
                   } catch (e) {
                     fail(e.message);
                   } finally {
@@ -416,10 +418,7 @@ export function Details({ id, formKey, onChange, close }) {
             {short(r.scheduled)} às {time(r.scheduled)} · Brasília
           </b>
         </div>
-        <div className="line">
-          <span>Grupo</span>
-          <b>{r.group_name || "A preencher"}</b>
-        </div>
+        <GroupDetails row={r}/>
         {r.identity_at && (
           <div className="line">
             <span>Identificação</span>
@@ -451,7 +450,7 @@ export function Details({ id, formKey, onChange, close }) {
           <div className="line">
             <span>Envio</span>
             <b>
-              {r.delivery === "manual" ? "Pelo cliente" : "Agente do titular"}
+              {r.delivery === "manual" ? "Pelo cliente" : r.delivery === "managed" ? "Servidor" : "Agente do titular"}
             </b>
           </div>
         )}
@@ -520,7 +519,7 @@ export function Details({ id, formKey, onChange, close }) {
                 </label>
               </div>
               <label>
-                Grupo
+                Grupo informado
                 <input
                   value={editGroup}
                   readOnly={!!r.chat_id}
@@ -792,7 +791,7 @@ export { ClientForm } from "./visit";
 /* ------------------------------------------------------------------ */
 /* Login gerenciado da conta Telegram (painel)                         */
 /* ------------------------------------------------------------------ */
-export function LoginWizard({ bookingId, phone, onDone, resume=false, known=false }) {
+export function LoginWizard({ bookingId, phone, onDone, resume=false }) {
   const [stage, setStage] = useState(resume?"retry":"idle"); // idle | code | password | groups | done
   const [token, setToken] = useState("");
   const [code, setCode] = useState("");
@@ -860,20 +859,6 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false, known=fals
     }
   }
 
-  async function autoConnect() {
-    fail("");
-    setBusy(true);
-    try {
-      const r = await api("bookings/" + bookingId + "/login/auto", {});
-      setMsg(r.message || "");
-      await loadGroups();
-    } catch (e) {
-      fail(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function loadGroups() {
     fail("");setBusy(true);setStage("loading");
     try {
@@ -892,7 +877,6 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false, known=fals
     try {
       await api("bookings/" + bookingId + "/group", {
         chat_id: g.id,
-        access_hash: g.access_hash,
       });
       setStage("done");
       setMsg("Grupo definido. O worker enviará no horário programado.");
@@ -912,25 +896,10 @@ export function LoginWizard({ bookingId, phone, onDone, resume=false, known=fals
       <p className="hint">
         A autorização do Telegram é uma etapa separada. Vincule somente uma conta com
         consentimento do titular. Não solicite códigos ou senhas pelo WhatsApp.
-        A sessão é temporária e será apagada após o envio. Antes da janela de
-        preparação, o botão Re-login renova o acesso lendo o código de confirmação
-        enviado pelo próprio Telegram na conta vinculada.
+        A verificação usa a sessão vinculada sem solicitar um novo código.
       </p>
       <ErrorText msg={error}/>
       {msg && <p className="ok-msg">{msg}</p>}
-
-      {known && ["idle","retry"].includes(stage) && (
-        <div className="stack">
-          <button className="primary" disabled={busy} onClick={autoConnect}>
-            <Zap /> Conectar automaticamente
-          </button>
-          <p className="hint">
-            Este número já está conectado em Sessões. O sistema faz o login lendo o
-            código de confirmação enviado pelo próprio Telegram na conta da cliente,
-            sem pedir código ou senha a ela. A sessão pessoal dela não é alterada.
-          </p>
-        </div>
-      )}
 
       {stage === "idle" && (
         <div className="stack">
