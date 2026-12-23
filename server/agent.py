@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import signal
 import sys
@@ -174,9 +175,22 @@ class Opening:
         self.version = 0
         self.before: bool | None = None
         self.signal = asyncio.Event()
+        self.job_id = None
+        self.pending = None
+        self.draft = None
+        self.draft_at = None
+        self.closed_at = None
 
     def observe(self, is_open: bool, when: datetime, explicit: bool = False) -> None:
         self.version += 1
+        if is_open and when < self.at and self.before is not True:
+            # A mensagem já está montada. Fixe a mesma requisição, inclusive random_id.
+            # Não use SaveDraft: o rascunho pessoal da conta permanece intacto.
+            self.draft = self.pending
+            self.draft_at = when
+            self.closed_at = None
+        elif not is_open and self.draft_at and self.closed_at is None:
+            self.closed_at = when
         if (
             is_open
             and when >= self.at
@@ -237,6 +251,25 @@ def _consume_task(task):
         task.exception()
 
 
+def is_closed_hint(rule, event, instant):
+    """Sinal auxiliar. Não autentica a guia e não autoriza disparo."""
+    if rule["mode"] != "closed" or event.chat_id != rule["chat_id"]:
+        return False
+    if rule.get("guide") and event.sender_id != rule["guide"]:
+        return False
+    remaining = (rule["scheduled"] - instant).total_seconds()
+    if not 15 <= remaining <= 90 or not event.date:
+        return False
+    if not -2 <= (instant - event.date).total_seconds() <= 10:
+        return False
+    msg = event.message
+    if getattr(msg,"fwd_from",None) or getattr(event,"out",False):
+        return False
+    return bool(getattr(msg,"sticker",None)) or (
+        not getattr(msg,"media",None) and (event.raw_text or "").strip().casefold()=="ok"
+    )
+
+
 async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -> None:
     """Aguarda o gatilho da modalidade configurada.
 
@@ -290,20 +323,30 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
     key = (rule["chat_id"], when)
     rule.pop("_anchor", None)
     door.signal.clear()
+    door.received_ns = None
+    rule.pop("_initial_ms",None)
     active = True
     channel_reading = False
+    channel_dirty = False
 
-    def observe(value, source, explicit=False):
+    def observe(value, source, explicit=False, read_start=None):
         if not active:
             return
         instant = now()
         door.observe(value, instant, explicit)
+        if not value:
+            door.received_ns = None
         if door.signal.is_set():
-            door.source = source
+            if door.received_ns is None:
+                door.received_ns = time.perf_counter_ns()
+                door.read_start = read_start
+                door.source = source
             for other in _waiting.get(key, ()):
                 if other is not door and other.before is False and not other.signal.is_set():
                     other.observe(True, instant, True)
                     other.source = "mesmo_grupo"
+                    other.received_ns = door.received_ns
+                    other.read_start = door.read_start
 
     @client.on(events.Raw(types.UpdateChatDefaultBannedRights))
     async def on_rights(update):
@@ -314,23 +357,74 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
         if door.signal.is_set():
             return
         version = door.version
+        start = time.perf_counter_ns()
         rights = await default_rights(client, target)
         if active and version == door.version:
-            observe(rights is None or opened(rights), source)
+            if source == "inicial":
+                rule["_initial_ms"] = (time.perf_counter_ns()-start)/1e6
+            observe(rights is None or opened(rights), source, read_start=start)
 
     @client.on(events.Raw(types.UpdateChannel))
     async def on_channel(update):
-        nonlocal channel_reading
-        if (not active or channel_reading or not isinstance(target, types.InputPeerChannel)
-                or update.channel_id != target.channel_id):
+        nonlocal channel_reading, channel_dirty
+        if (not active or not isinstance(target, types.InputPeerChannel)
+                or update.channel_id != target.channel_id or door.signal.is_set()):
+            return
+        if channel_reading:
+            channel_dirty = True
             return
         channel_reading = True
         try:
-            await refresh("canal")
+            # Só uma releitura adicional por rajada. Nunca envie por um aviso genérico.
+            for _ in range(2):
+                channel_dirty = False
+                await refresh("canal")
+                if not active or not channel_dirty or door.signal.is_set():
+                    break
         except Exception:
             pass  # A leitura periódica continua independente.
         finally:
             channel_reading = False
+
+    # Uma mensagem pode solicitar uma leitura, mas nunca estabelecer uma abertura.
+    # Se a guia não estiver identificada, não atribuir autoria ao aviso.
+    hint = asyncio.Event()
+
+    @client.on(events.NewMessage(chats=target, incoming=True))
+    async def on_hint(event):
+        if active and not hint.is_set() and is_closed_hint(rule, event, now()):
+            hint.set()
+
+    async def check_closed(reason):
+        version = door.version
+        start = time.perf_counter_ns()
+        try:
+            async with asyncio.timeout(2):
+                rights = await default_rights(client, target)
+        except Exception as exc:
+            print(f"FLASH verificação {reason} {rule.get('id')} erro={type(exc).__name__}", flush=True)
+            return
+        if not active or now() >= when:
+            return
+        closed = rights is not None and not opened(rights)
+        if version == door.version and closed:
+            observe(False, reason)
+        elapsed = (time.perf_counter_ns()-start)/1e6
+        print(f"FLASH verificação {reason} {rule.get('id')} fechado={closed} consulta_ms={elapsed:.2f}",flush=True)
+
+    async def preparation():
+        # Só uma verificação por aviso durante a escuta. A última é independente.
+        left = (when - now()).total_seconds()
+        if left > 15:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(hint.wait(), left-14)
+                if (when-now()).total_seconds() >= 12:
+                    await check_closed("aviso")
+        left = (when-now()).total_seconds()
+        if left > 6:
+            await asyncio.sleep(left-6)
+        if (when-now()).total_seconds() > 3 and door.before is not False:
+            await check_closed("final")
 
     async def baseline():
         # A última mensagem visível antes da hora é um limite inferior.
@@ -347,20 +441,28 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
             pass  # A estimativa por horário continua possível.
 
     async def watchdog():
+        first_after = True
         while True:
             remaining = (when - now()).total_seconds()
             delay = min(30, remaining) if remaining > 0 else (1 if remaining > -10 else 5)
+            if remaining <= 0 and first_after:
+                first_after = False
+                # Uma das duas escutas desloca sua consulta, sem aumentar a frequência contínua.
+                if remaining > -10 and getattr(door, "half_phase", False):
+                    delay = .5
             await asyncio.sleep(delay)
             await refresh("consulta")
 
     tasks = []
     try:
         await refresh("inicial")
-        _waiting.setdefault(key, set()).add(door)
+        peers = _waiting.setdefault(key, set())
+        door.half_phase = bool(peers) and not any(getattr(d,"half_phase",False) for d in peers)
+        peers.add(door)
         if ready:
             await ready()
         watcher = asyncio.create_task(watchdog())
-        tasks.extend([watcher, asyncio.create_task(baseline())])
+        tasks.extend([watcher, asyncio.create_task(baseline()), asyncio.create_task(preparation())])
         while not door.signal.is_set():
             signal_task = asyncio.create_task(door.signal.wait())
             tasks.append(signal_task)
@@ -368,6 +470,9 @@ async def wait_trigger(client: TelegramClient, target, rule: dict, ready=None) -
             if watcher.done() and not door.signal.is_set():
                 await watcher
         rule["_source"] = getattr(door, "source", "evento")
+        rule["_received_ns"] = getattr(door, "received_ns", None)
+        rule["_hint"] = hint.is_set()
+        rule["_read_start"] = getattr(door,"read_start",None)
     finally:
         active = False
         if key in _waiting:
@@ -437,7 +542,10 @@ async def run_one(
         )
         if rule["mode"] == "closed":
             # Keep the last confirmed closed state across reconnects of this task only.
-            rule = dict(rule, _door=Opening(rule["scheduled"]))
+            door = Opening(rule["scheduled"])
+            door.pending = request
+            door.job_id = str(bid)
+            rule = dict(rule, _door=door)
 
         async def remember_group(title):
             # Never block the listener or an in-flight send on display data.
@@ -524,13 +632,18 @@ async def run_one(
                 )
                 retry_delay = min(15, retry_delay * 2)
 
+        if rule["mode"] == "closed" and door.draft is not None:
+            request = door.draft
+            metrics["draft_at"] = door.draft_at
         # From here onward the application never replays the request.
         async with asyncio.timeout(min(60, max(0, (deadline - now()).total_seconds()))):
             trigger_ns = time.perf_counter_ns()
             metrics["triggered_at"] = now()
             # Keep the atomic claim: a cancelled or already claimed job must never send.
+            db_start = time.perf_counter_ns()
             if not await claim_fn(pool, bid):
                 return
+            db_end = time.perf_counter_ns()
             claimed = True
             if now() >= deadline:
                 await report_fn(pool, bid, "failed", "late")
@@ -539,6 +652,7 @@ async def run_one(
             attempt_ns = time.perf_counter_ns()
             metrics["dispatch_ms"] = (attempt_ns - trigger_ns) / 1_000_000
             result = await client(request)
+            response_ns = time.perf_counter_ns()
             # O envio já foi aceito. Metadados incompletos não invalidam o envio.
             with contextlib.suppress(AttributeError, ValueError, TypeError):
                 message_id = sent_message_id(result, request)
@@ -546,13 +660,39 @@ async def run_one(
             metrics["message_id"] = message_id
             metrics["telegram_ms"] = (time.perf_counter_ns() - attempt_ns) / 1_000_000
             metrics["confirmed_at"] = now()
+        if rule.get("_received_ns"):
+            reaction = (attempt_ns - rule["_received_ns"])/1e6
+            metrics["reaction_ms"] = reaction
         await report_fn(pool, bid, "sent")
+        # Diagnóstico posterior, sem novas consultas e sem dados das clientes.
+        with contextlib.suppress(Exception):
+            read_start = rule.get("_read_start")
+            received = rule.get("_received_ns")
+            data = {
+                "build": delivery.BUILD,
+                "region": os.getenv("FLASH_REGION") or os.getenv("RENDER_REGION") or (
+                    "oregon" if os.getenv("RENDER_SERVICE_ID") == "srv-dchk1j1ksfps739edf40"
+                    else "nao_informada"
+                ),
+                "dc": getattr(getattr(client,"session",None),"dc_id",None),
+                "group": "super" if isinstance(target, types.InputPeerChannel) else "basic",
+                "mode": rule["mode"],
+                "source": rule.get("_source",rule["mode"]),
+                "initial_ms": rule.get("_initial_ms"),
+                "opening_read_ms": (received-read_start)/1e6 if received and read_start else None,
+                "db_ms": (db_end-db_start)/1e6,
+                "reaction_ms": metrics.get("reaction_ms"),
+                "rpc_ms": (response_ns-attempt_ns)/1e6,
+                "observed_ms": (response_ns-(read_start or received))/1e6 if received else None,
+            }
+            print("FLASH_METRIC "+json.dumps(data,separators=(",",":")),flush=True)
         if position_fn and message_id is not None:
             # Post-send queue-position analysis reuses this live connection; ownership
             # of the client transfers to the delayed task, which closes it afterwards.
             handed_off = bool(await position_fn(client, rule, message_id, metrics))
         print(
-            f"FLASH confirmado {bid} origem={rule.get('_source', rule['mode'])} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
+            f"FLASH confirmado {bid} rascunho={metrics.get('draft_at')} aviso={rule.get('_hint', False)} "
+            f"abertura_local_ate_envio_ms={metrics.get('reaction_ms', -1):.3f} origem={rule.get('_source', rule['mode'])} local_ms={metrics['dispatch_ms']:.3f} telegram_ms={metrics['telegram_ms']:.3f}",
             flush=True,
         )
     except asyncio.CancelledError:
@@ -903,18 +1043,28 @@ def error_code(e):
     )
 
 
+def draft_snapshot():
+    # Não expor textos, chaves, IDs de grupo ou dados das contas.
+    return {
+        d.job_id: {"at": d.draft_at.isoformat(), "closed": d.closed_at is not None}
+        for peers in _waiting.values() for d in peers
+        if d.job_id and d.draft is not None and not d.signal.is_set()
+    }
+
+
 async def publish(pool, worker_id, status, last_error=None, active=0):
     async with pool.acquire() as c:
         await c.execute(
-            """INSERT INTO delivery_worker_status(worker_id,build,status,last_error,active_personal)
-            VALUES($1,$2,$3,$4,$5) ON CONFLICT(worker_id) DO UPDATE SET
+            """INSERT INTO delivery_worker_status(worker_id,build,status,last_error,active_personal,drafts)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(worker_id) DO UPDATE SET
                 heartbeat_at=now(),status=excluded.status,last_error=excluded.last_error,
-                active_personal=excluded.active_personal,build=excluded.build""",
+                active_personal=excluded.active_personal,build=excluded.build,drafts=excluded.drafts""",
             worker_id,
             delivery.BUILD,
             status,
             last_error,
             active,
+            json.dumps(draft_snapshot() if status == "online" else {}),
         )
 
 

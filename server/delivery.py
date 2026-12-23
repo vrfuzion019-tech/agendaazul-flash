@@ -1,8 +1,10 @@
 """Shared delivery diagnostics and expiry. No Telegram credentials leave this layer."""
 
+import json
+
 from .domain import GRACE, WINDOW
 
-BUILD = "magnata-4.5"
+BUILD = "magnata-4.7"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 
@@ -29,7 +31,7 @@ async def expire_personal(c):
 
 async def health(c):
     row = await c.fetchrow(
-        """SELECT worker_id,build,heartbeat_at,started_at,status,last_error,active_personal,
+        """SELECT worker_id,build,heartbeat_at,started_at,status,last_error,active_personal,drafts,
                   heartbeat_at > now()-make_interval(secs=>$1::double precision) AS fresh
            FROM delivery_worker_status
            ORDER BY (status='online' AND heartbeat_at > now()-make_interval(secs=>$1::double precision)) DESC,
@@ -42,6 +44,7 @@ async def health(c):
     data["online"] = bool(
         data["fresh"] and data["status"] == "online" and data["build"] == BUILD
     )
+    data["drafts"] = json.loads(data["drafts"]) if data["online"] else {}
     data["expected_build"] = BUILD
     return data
 

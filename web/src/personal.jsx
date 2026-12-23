@@ -220,6 +220,19 @@ export function ProgramMessage({account, done, close}) {
   </form>;
 }
 
+function DraftStatus({row, worker}) {
+  if(row.state!=="linked" || !row.prepared_at || !worker?.online ||
+     row.prepared_worker!==worker.worker_id) return null;
+  const draft=row.mode==="closed" && worker.drafts?.[row.id];
+  return <div className="flow">
+    <span className="delivery-ready"><Zap size={13}/> {draft?"Rascunho pronto":"Preparado"}</span>
+    {draft && <small role="status">
+      Abertura detectada às {fmt(draft.at,{hour:"2-digit",minute:"2-digit",second:"2-digit"})}
+      {" · "}{draft.closed?"Grupo fechado. Aguardando reabertura.":"Aguardando o grupo fechar."}
+    </small>}
+  </div>;
+}
+
 export function ScheduledMessages({version,onChange,bookings,open,offset,skip,more,children}) {
   const numbers=useSavedNumbers(true,version);
   const [err,fail]=useState("");
@@ -233,7 +246,7 @@ export function ScheduledMessages({version,onChange,bookings,open,offset,skip,mo
       try {
         const health=await api("delivery-worker");
         if(active){setWorker(health);fail("");}
-      } catch(e){if(active)fail(e.message);}
+      } catch(e){if(active){setWorker(null);fail(e.message);}}
       finally{inFlight=false;}
     };
     get(); const interval=setInterval(get,3000);
@@ -267,8 +280,7 @@ export function ScheduledMessages({version,onChange,bookings,open,offset,skip,mo
         {r.destination_name && r.destination_id && <small>ID do grupo · {r.destination_id}</small>}
         {r.requested_group && <small>Grupo informado · {r.requested_group}</small>}
         <BookingNote row={r} numbers={numbers}/>
-        {r.state==="linked" && r.prepared_at && worker?.online && r.prepared_worker===worker.worker_id &&
-          <span className="delivery-ready"><Zap size={13}/> Preparado</span>}
+        <DraftStatus row={r} worker={worker}/>
         <SessionCheck row={r}/>
         <div className="actions">
           <button className="secondary" onClick={()=>open(r)}>Ver detalhes</button>

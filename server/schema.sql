@@ -270,3 +270,5 @@ ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS sent_message_id bigint;
 ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS detected_position int CHECK (detected_position > 0);
 ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_checked_at timestamptz;
 ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_attempts int NOT NULL DEFAULT 0;
+
+ALTER TABLE delivery_worker_status ADD COLUMN IF NOT EXISTS drafts jsonb NOT NULL DEFAULT '{}'::jsonb;
