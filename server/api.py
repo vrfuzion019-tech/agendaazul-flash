@@ -1064,6 +1064,7 @@ async def check_queue(bid, c, saved):
     return {"ok": True, "position": value}
 
 
+from . import performance  # noqa: F401
 from . import personal  # noqa: F401 - registra rotas de sessões pessoais
 from . import intake  # noqa: F401 - formulário público e conferência administrativa
 

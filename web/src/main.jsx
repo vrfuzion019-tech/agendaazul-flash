@@ -1,3 +1,5 @@
+import { Performance } from "./Performance";
+import { Activity } from "lucide-react";
 import {destinationLabel} from "./bookingStatus";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -69,6 +71,7 @@ const tabs = [
   ["Financeiro", Wallet],
   ["Regras do serviço", BookOpen],
   ["Solicitações", ClipboardList],
+  ["Performance", Activity],
 ];
 function Spark({ vals, id }) {
   const max = Math.max(...vals, 1),
@@ -825,6 +828,7 @@ function Dashboard() {
                     "Confira os pagamentos e as devoluções por data de visita.",
                     "Consulte os valores, garantias e condições de envio.",
                     "Receba e confira solicitações do formulário público.",
+                    "Compare tempos de envio, posições na fila e a conexão de cada sessão.",
                   ][page]
                 }
               </p>
@@ -912,6 +916,8 @@ function Dashboard() {
               onChange={changed}>
               <Filters {...{page,start:day,end,setStart:setDay,setEnd,q,setQ,status,setStatus}}/>
             </AccountSessions>
+          ) : page === 8 ? (
+            <Performance open={open} />
           ) : page === 6 ? (
             <Rules />
           ) : page === 7 ? (

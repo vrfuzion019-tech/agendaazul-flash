@@ -272,3 +272,16 @@ ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_checked_at times
 ALTER TABLE personal_messages ADD COLUMN IF NOT EXISTS position_attempts int NOT NULL DEFAULT 0;
 
 ALTER TABLE delivery_worker_status ADD COLUMN IF NOT EXISTS drafts jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+-- Telemetria de envios confirmados e última medição por vínculo.
+CREATE TABLE IF NOT EXISTS performance_events (
+    origin text NOT NULL, job uuid NOT NULL, owner_id uuid NOT NULL,
+    measured_at timestamptz NOT NULL DEFAULT now(), metrics jsonb NOT NULL,
+    PRIMARY KEY(origin, job)
+);
+CREATE INDEX IF NOT EXISTS perf_owner ON performance_events(origin,owner_id,measured_at DESC);
+CREATE TABLE IF NOT EXISTS performance_probes (
+    origin text NOT NULL, owner_id uuid NOT NULL, measured_at timestamptz NOT NULL DEFAULT now(),
+    dc integer, latency_ms double precision, status text NOT NULL, region text,
+    PRIMARY KEY(origin,owner_id)
+);

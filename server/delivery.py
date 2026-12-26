@@ -4,7 +4,7 @@ import json
 
 from .domain import GRACE, WINDOW
 
-BUILD = "magnata-4.7"
+BUILD = "magnata-4.8"
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 20
 

@@ -29,3 +29,7 @@ async def test_timing(env, monkeypatch, capsys):
     assert d["reaction_ms"]>=d["db_ms"]>=0
     assert d["observed_ms"]==pytest.approx(d["reaction_ms"]+d["rpc_ms"])
     assert str(rule["id"]) not in str(d) and rule["body"] not in str(d)
+    stored = await env.pool.fetchval(
+        "SELECT metrics FROM performance_events WHERE origin='managed' AND job=$1",rule["id"]
+    )
+    assert json.loads(stored) == d and d["latency_ms"] >= 0

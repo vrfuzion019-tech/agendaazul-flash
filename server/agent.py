@@ -27,7 +27,7 @@ from telethon import TelegramClient, errors, events, types, utils, functions
 
 
 from .domain import BRT, GRACE, WINDOW, matches, now
-from . import delivery, preflight
+from . import delivery, preflight, metrics as telemetry
 from .telelogin import decrypt_session, telegram_client as make_client
 
 
@@ -558,8 +558,10 @@ async def run_one(
         async def prepare(conn):
             nonlocal snapshot
             await conn.connect()
+            start_check = time.perf_counter_ns()
             if not await conn.get_me():
                 return "session"
+            metrics["latency_ms"] = (time.perf_counter_ns()-start_check)/1e6
             entity = await conn.get_entity(target)
             if not (
                 isinstance(entity, types.Chat)
@@ -664,16 +666,14 @@ async def run_one(
             reaction = (attempt_ns - rule["_received_ns"])/1e6
             metrics["reaction_ms"] = reaction
         await report_fn(pool, bid, "sent")
-        # Diagnóstico posterior, sem novas consultas e sem dados das clientes.
+        # Diagnóstico após confirmação, sem nova consulta ao Telegram.
         with contextlib.suppress(Exception):
             read_start = rule.get("_read_start")
             received = rule.get("_received_ns")
             data = {
                 "build": delivery.BUILD,
-                "region": os.getenv("FLASH_REGION") or os.getenv("RENDER_REGION") or (
-                    "oregon" if os.getenv("RENDER_SERVICE_ID") == "srv-dchk1j1ksfps739edf40"
-                    else "nao_informada"
-                ),
+                "region": telemetry.region(),
+                "latency_ms": metrics.get("latency_ms"),
                 "dc": getattr(getattr(client,"session",None),"dc_id",None),
                 "group": "super" if isinstance(target, types.InputPeerChannel) else "basic",
                 "mode": rule["mode"],
@@ -686,6 +686,12 @@ async def run_one(
                 "observed_ms": (response_ns-(read_start or received))/1e6 if received else None,
             }
             print("FLASH_METRIC "+json.dumps(data,separators=(",",":")),flush=True)
+            if pool is not None:
+                try:
+                    async with asyncio.timeout(2):
+                        await telemetry.store(pool, rule, data)
+                except Exception as exc:
+                    print(f"FLASH métricas indisponíveis: {type(exc).__name__}",flush=True)
         if position_fn and message_id is not None:
             # Post-send queue-position analysis reuses this live connection; ownership
             # of the client transfers to the delayed task, which closes it afterwards.
